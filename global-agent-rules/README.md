@@ -1,4 +1,4 @@
-# Global Agent Rules
+d# Global Agent Rules
 
 Canonical cross-project rules for game development under `F:\VIBECODE`.
 The package contains a universal agent contract plus a lean Unity-specific
