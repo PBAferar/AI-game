@@ -20,6 +20,7 @@ namespace ParcelEscape.Track.Editor
         private static readonly Color s_centerlineColor = new Color(1f, 0.85f, 0.1f, 0.8f);
 
         private int _selected = -1;
+        private bool _isExtruding;
 
         private TrackPath Track => (TrackPath)target;
 
@@ -41,6 +42,7 @@ namespace ParcelEscape.Track.Editor
                 "Клік по точці в Scene - вибрати її. Стрілки - рухати.\n" +
                 "Кубик над кутом - тягни, щоб змінити радіус дуги.\n" +
                 "Режим схилів Road: зелений кубик над точкою - м'якість переходу.\n" +
+                "Shift + тягнути стрілку точки - витягнути з неї нову точку (як Alt+drag в Unreal).\n" +
                 "Ctrl+клік на порожньому місці - додати точку в кінець.\n" +
                 "Delete - видалити вибрану точку.\n" +
                 "Зони: кульки на кінцях - тягни по трасі, кубик посередині - зсунути всю зону.",
@@ -269,10 +271,27 @@ namespace ParcelEscape.Track.Editor
                 Vector3 position = Handles.PositionHandle(point.Position, Quaternion.identity);
                 if (EditorGUI.EndChangeCheck())
                 {
+                    if (Event.current.shift && !_isExtruding)
+                    {
+                        // Shift + drag grows a new point out of this one (Alt is taken by Unity's camera orbit).
+                        _isExtruding = true;
+                        Undo.RecordObject(track, "Extrude Track Point");
+                        int newIndex = i == 0 && track.Points.Count > 1 ? 0 : i + 1;
+                        track.InsertPoint(newIndex, position);
+                        _selected = newIndex;
+                        Apply(track);
+                        GUIUtility.ExitGUI();
+                    }
+
                     Undo.RecordObject(track, "Move Track Point");
                     point.Position = position;
                     track.SetPoint(i, point);
                     Apply(track);
+                }
+
+                if (Event.current.type == EventType.MouseUp)
+                {
+                    _isExtruding = false;
                 }
 
                 if (track.SlopeMode == TrackSlopeMode.Road && i > 0 && i < track.Points.Count - 1)

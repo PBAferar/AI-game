@@ -134,6 +134,11 @@ namespace ParcelEscape.Track
             _points.Add(NewPoint(localPosition));
         }
 
+        public void InsertPoint(int index, Vector3 localPosition)
+        {
+            _points.Insert(Mathf.Clamp(index, 0, _points.Count), NewPoint(localPosition));
+        }
+
         /// <summary>Inserts a point halfway to the next one; on the last point extends the track instead.</summary>
         public void InsertPointAfter(int index)
         {
