@@ -18,9 +18,11 @@ namespace ParcelEscape.Track
 
         [Header("UV (meters per one texture repeat along the track)")]
         [SerializeField, Min(0.01f)] private float _floorTileLength = 4f;
-        [Tooltip("On: texture U covers exactly the floor width. Off: U tiles by meters like V.")]
-        [SerializeField] private bool _fitFloorUVToWidth = true;
+        [Tooltip("Off (default): world-scale, U tiles by meters like V, centered on the track axis. On: U covers exactly the floor width.")]
+        [SerializeField] private bool _fitFloorUVToWidth;
         [SerializeField, Min(0.01f)] private float _borderTileLength = 1f;
+        [Tooltip("Off (default): world-scale, U tiles by meters around the border. On: one texture covers the whole border profile.")]
+        [SerializeField] private bool _fitBorderUVToProfile;
         [SerializeField, Min(0.01f)] private float _deckTileLength = 2f;
 
         public float FloorWidth => _floorWidth;
@@ -30,6 +32,7 @@ namespace ParcelEscape.Track
         public float FloorTileLength => _floorTileLength;
         public bool FitFloorUVToWidth => _fitFloorUVToWidth;
         public float BorderTileLength => _borderTileLength;
+        public bool FitBorderUVToProfile => _fitBorderUVToProfile;
         public float DeckTileLength => _deckTileLength;
         public float HalfFloorWidth => _floorWidth * 0.5f;
         public float HalfOuterWidth => HalfFloorWidth + _borderWidth;

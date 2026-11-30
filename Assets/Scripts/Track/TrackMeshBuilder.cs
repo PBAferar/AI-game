@@ -167,8 +167,9 @@ namespace ParcelEscape.Track
             float thickness = profile.FloorThickness;
             float floorV = 1f / profile.FloorTileLength;
             float deckV = 1f / profile.DeckTileLength;
-            float floorUStart = profile.FitFloorUVToWidth ? 0f : -halfFloor / profile.FloorTileLength;
-            float floorUEnd = profile.FitFloorUVToWidth ? 1f : halfFloor / profile.FloorTileLength;
+            // World-scale by default: the texture center sits on the track axis, size in meters stays constant.
+            float floorUStart = profile.FitFloorUVToWidth ? 0f : 0.5f - (halfFloor / profile.FloorTileLength);
+            float floorUEnd = profile.FitFloorUVToWidth ? 1f : 0.5f + (halfFloor / profile.FloorTileLength);
 
             strips.Add(new Strip
             {
@@ -264,14 +265,16 @@ namespace ParcelEscape.Track
                     continue;
                 }
 
+                // World-scale by default (meters / tile length); optionally fit one texture to the whole profile.
+                float uScale = profile.FitBorderUVToProfile ? 1f / perimeter : vScale;
                 strips.Add(new Strip
                 {
                     A = points[i - 1],
                     B = points[i],
                     Normal = normals[i - 1],
                     Submesh = BorderSubmesh,
-                    UStart = u / perimeter,
-                    UEnd = (u + length) / perimeter,
+                    UStart = u * uScale,
+                    UEnd = (u + length) * uScale,
                     VScale = vScale,
                     VLateral = (inner + outer) * 0.5f,
                     IsCollision = i != points.Count - 1,

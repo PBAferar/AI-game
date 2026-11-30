@@ -17,7 +17,14 @@ namespace ParcelEscape.Track.Editor
         private static readonly Color s_slopeColor = new Color(0.3f, 1f, 0.4f, 1f);
         private static readonly Color s_gapZoneColor = new Color(1f, 0.25f, 0.2f, 1f);
         private static readonly Color s_wallZoneColor = new Color(0.3f, 0.65f, 1f, 1f);
+        private static readonly Color s_metricFloorColor = new Color(1f, 0.55f, 0.15f, 1f);
+        private static readonly Color s_metricBorderColor = new Color(1f, 0.9f, 0.2f, 1f);
+        private static readonly Color s_metricWallColor = new Color(0.4f, 1f, 0.9f, 1f);
+        private static readonly Color s_metricParcelColor = new Color(1f, 1f, 1f, 0.9f);
         private static readonly Color s_centerlineColor = new Color(1f, 0.85f, 0.1f, 0.8f);
+
+        private const string ShowMetricsPrefsKey = "ParcelEscape.Track.ShowMetrics";
+        private const float MetricSnap = 0.05f;
 
         private int _selected = -1;
         private bool _isExtruding;
@@ -58,6 +65,8 @@ namespace ParcelEscape.Track.Editor
                 SceneView.RepaintAll();
             }
 
+            EditorGUILayout.Space();
+            DrawMetricsPanel(track);
             EditorGUILayout.Space();
             DrawSelectedPoint(track);
             DrawButtons(track);
@@ -217,6 +226,10 @@ namespace ParcelEscape.Track.Editor
                 DrawPoints(track);
                 DrawCorners(track);
                 DrawZones(track);
+                if (EditorPrefs.GetBool(ShowMetricsPrefsKey, true))
+                {
+                    DrawMetrics(track);
+                }
             }
 
             HandleAddPoint(track, current);
@@ -472,6 +485,184 @@ namespace ParcelEscape.Track.Editor
 
             newStation = station;
             return false;
+        }
+
+        // ---------- Metrics ----------
+
+        private void DrawMetricsPanel(TrackPath track)
+        {
+            EditorGUILayout.LabelField("Метрики (левел-дизайн)", EditorStyles.boldLabel);
+            bool show = EditorPrefs.GetBool(ShowMetricsPrefsKey, true);
+            bool newShow = EditorGUILayout.Toggle("Показати в Scene", show);
+            if (newShow != show)
+            {
+                EditorPrefs.SetBool(ShowMetricsPrefsKey, newShow);
+                SceneView.RepaintAll();
+            }
+
+            serializedObject.Update();
+            EditorGUI.BeginChangeCheck();
+            MetricSlider("_profile._floorWidth", "Ширина полотна", 1f, 12f);
+            MetricSlider("_profile._borderWidth", "Ширина борту", 0f, 2f);
+            MetricSlider("_profile._borderHeight", "Висота борту", 0f, 4f);
+            MetricSlider("_wallHeight", "Висота стін", 0.2f, 6f);
+            MetricSlider("_parcelReferenceSize", "Коробка (еталон)", 0.2f, 3f);
+            if (EditorGUI.EndChangeCheck())
+            {
+                serializedObject.ApplyModifiedProperties();
+                track.Rebuild();
+                SceneView.RepaintAll();
+            }
+
+            float parcel = track.ParcelReferenceSize;
+            EditorGUILayout.LabelField(
+                $"Смуга (ширина стіни): {track.LaneWidth:0.00} м = {track.LaneWidth / parcel:0.0} коробки");
+            EditorGUILayout.LabelField(
+                $"Полотно: {track.Profile.FloorWidth / parcel:0.0} коробки,  борт: {track.Profile.BorderHeight / parcel:0.0},  стіна: {track.WallHeight / parcel:0.0}");
+            EditorGUILayout.LabelField($"Мінімальний радіус повороту: {track.MinCornerRadius:0.00} м");
+        }
+
+        private void MetricSlider(string path, string label, float min, float max)
+        {
+            SerializedProperty property = serializedObject.FindProperty(path);
+            float value = EditorGUILayout.Slider(label, property.floatValue, min, max);
+            property.floatValue = Snap(value);
+        }
+
+        /// <summary>
+        /// Draggable metrics on one cross-section (selected point, or near the start): floor width, border width and
+        /// height, wall height, plus ghost walls and a ghost parcel for scale.
+        /// </summary>
+        private void DrawMetrics(TrackPath track)
+        {
+            if (track.Samples.Count < 2)
+            {
+                return;
+            }
+
+            float total = track.TotalStation;
+            float station = _selected >= 0 && _selected < track.Points.Count
+                ? track.FindNearestStation(track.Points[_selected].Position)
+                : Mathf.Min(6f, total * 0.5f);
+            station = Mathf.Clamp(station, 0f, total);
+            track.Evaluate(station, out Vector3 origin, out Vector3 forward, out Vector3 up, out Vector3 right);
+
+            TrackProfile profile = track.Profile;
+            float halfFloor = profile.HalfFloorWidth;
+            float borderWidth = profile.BorderWidth;
+            float borderHeight = profile.BorderHeight;
+            float laneWidth = track.LaneWidth;
+            float wallHeight = track.WallHeight;
+            float parcel = track.ParcelReferenceSize;
+
+            // Ghost walls: three lanes, always exactly filling the floor.
+            Handles.color = s_metricWallColor;
+            for (int lane = 0; lane < TrackFeatureResolver.LaneCount; lane++)
+            {
+                Vector3 center = origin + (right * ((lane - 1) * laneWidth)) + (up * (wallHeight * 0.5f));
+                DrawWireBox(center, right * laneWidth, up * wallHeight, forward * 0.3f);
+            }
+
+            // Ghost parcel in the middle lane, a bit before the walls.
+            Handles.color = s_metricParcelColor;
+            Vector3 parcelCenter = origin - (forward * (parcel + 1.5f)) + (up * (parcel * 0.5f));
+            DrawWireBox(parcelCenter, right * parcel, up * parcel, forward * parcel);
+            Handles.Label(parcelCenter + (up * (parcel * 0.5f + 0.25f)), $"коробка {parcel:0.00}", EditorStyles.whiteMiniLabel);
+
+            // Floor width: one arrow on each edge, symmetric.
+            Handles.color = s_metricFloorColor;
+            for (int side = -1; side <= 1; side += 2)
+            {
+                Vector3 direction = right * side;
+                Vector3 handle = origin + (direction * halfFloor) + (up * 0.05f);
+                if (DragAlong(handle, direction, origin, out float distance))
+                {
+                    SetMetric(track, "_profile._floorWidth", Mathf.Clamp(distance * 2f, 1f, 12f));
+                }
+            }
+
+            Handles.Label(origin + (up * 0.15f) - (forward * 0.6f), $"полотно {profile.FloorWidth:0.00} м   смуга {laneWidth:0.00} м",
+                EditorStyles.whiteBoldLabel);
+
+            // Border handles are always shown, so a border set to zero can be dragged back out.
+            {
+                // Border width: arrow on the outer top edge of the right border.
+                Handles.color = s_metricBorderColor;
+                Vector3 outerTop = origin + (right * (halfFloor + borderWidth)) + (up * borderHeight);
+                if (DragAlong(outerTop, right, origin, out float outer))
+                {
+                    SetMetric(track, "_profile._borderWidth", Mathf.Clamp(outer - halfFloor, 0f, 2f));
+                }
+
+                // Border height: arrow on top of the right border.
+                Vector3 borderTop = origin + (right * (halfFloor + (borderWidth * 0.5f))) + (up * borderHeight);
+                if (DragAlong(borderTop, up, origin, out float height))
+                {
+                    SetMetric(track, "_profile._borderHeight", Mathf.Clamp(height, 0f, 4f));
+                }
+
+                Handles.Label(outerTop + (right * 0.3f) + (up * 0.2f), $"борт {borderWidth:0.00} × {borderHeight:0.00} м",
+                    EditorStyles.whiteBoldLabel);
+            }
+
+            // Wall height: arrow on top of the middle ghost wall.
+            Handles.color = s_metricWallColor;
+            Vector3 wallTop = origin + (up * wallHeight);
+            if (DragAlong(wallTop, up, origin, out float newWallHeight))
+            {
+                SetMetric(track, "_wallHeight", Mathf.Clamp(newWallHeight, 0.2f, 6f));
+            }
+
+            Handles.Label(wallTop + (up * 0.3f), $"стіни {wallHeight:0.00} м", EditorStyles.whiteBoldLabel);
+        }
+
+        /// <summary>Slider handle along one axis; returns the snapped distance of the dragged handle from the origin.</summary>
+        private static bool DragAlong(Vector3 position, Vector3 direction, Vector3 origin, out float distance)
+        {
+            float size = HandleUtility.GetHandleSize(position) * 0.8f;
+            EditorGUI.BeginChangeCheck();
+            Vector3 moved = Handles.Slider(position, direction, size, Handles.ArrowHandleCap, 0f);
+            if (EditorGUI.EndChangeCheck())
+            {
+                distance = Snap(Vector3.Dot(moved - origin, direction.normalized));
+                return true;
+            }
+
+            distance = 0f;
+            return false;
+        }
+
+        private void SetMetric(TrackPath track, string path, float value)
+        {
+            serializedObject.Update();
+            serializedObject.FindProperty(path).floatValue = Snap(value);
+            serializedObject.ApplyModifiedProperties();
+            track.Rebuild();
+            Repaint();
+        }
+
+        private static float Snap(float value)
+        {
+            return Mathf.Round(value / MetricSnap) * MetricSnap;
+        }
+
+        private static void DrawWireBox(Vector3 center, Vector3 width, Vector3 height, Vector3 depth)
+        {
+            Vector3 x = width * 0.5f;
+            Vector3 y = height * 0.5f;
+            Vector3 z = depth * 0.5f;
+            Vector3[] c =
+            {
+                center - x - y - z, center + x - y - z, center + x + y - z, center - x + y - z,
+                center - x - y + z, center + x - y + z, center + x + y + z, center - x + y + z,
+            };
+
+            Handles.DrawAAPolyLine(2f, c[0], c[1], c[2], c[3], c[0]);
+            Handles.DrawAAPolyLine(2f, c[4], c[5], c[6], c[7], c[4]);
+            Handles.DrawAAPolyLine(2f, c[0], c[4]);
+            Handles.DrawAAPolyLine(2f, c[1], c[5]);
+            Handles.DrawAAPolyLine(2f, c[2], c[6]);
+            Handles.DrawAAPolyLine(2f, c[3], c[7]);
         }
 
         private void HandleAddPoint(TrackPath track, Event current)

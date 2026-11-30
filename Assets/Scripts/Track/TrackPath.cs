@@ -39,6 +39,12 @@ namespace ParcelEscape.Track
         [SerializeField] private TrackWall _metalWallPrefab;
         [SerializeField] private TrackWall _glassWallPrefab;
         [SerializeField] private TrackWall _woodWallPrefab;
+        [Tooltip("Height of the obstacle walls. Their width always follows the floor width (1/3 each).")]
+        [SerializeField, Min(0.1f)] private float _wallHeight = 2f;
+
+        [Header("Metrics")]
+        [Tooltip("Size of the parcel, shown in the Scene view as a scale reference. Does not affect gameplay.")]
+        [SerializeField, Min(0.05f)] private float _parcelReferenceSize = 0.8f;
 
         [Header("Tessellation")]
         [Tooltip("Max degrees per arc segment. Smaller = smoother turns, more vertices.")]
@@ -80,6 +86,8 @@ namespace ParcelEscape.Track
         public float Length => _samples.Count > 0 ? _samples[_samples.Count - 1].Distance : 0f;
         public float TotalStation => _samples.Count > 0 ? _samples[_samples.Count - 1].Station : 0f;
         public float LaneWidth => _profile.FloorWidth / TrackFeatureResolver.LaneCount;
+        public float WallHeight => _wallHeight;
+        public float ParcelReferenceSize => _parcelReferenceSize;
 
         /// <summary>Steepest slope along the track, in percent (100% = 45 degrees).</summary>
         public float MaxGradePercent
@@ -339,7 +347,7 @@ namespace ParcelEscape.Track
                 instance.name = $"{prefab.name}_{placement.Station:0}m_L{placement.Lane}";
                 instance.transform.localPosition = position + (right * lateral);
                 instance.transform.localRotation = Quaternion.LookRotation(tangent, up);
-                instance.transform.localScale = new Vector3(laneWidth / prefab.Width, 1f, 1f);
+                instance.transform.localScale = new Vector3(laneWidth / prefab.Width, _wallHeight / prefab.Height, 1f);
             }
 
             marker.LayoutHash = hash;
@@ -354,6 +362,7 @@ namespace ParcelEscape.Track
                 hash = (hash * 31) + StablePrefabHash(_glassWallPrefab);
                 hash = (hash * 31) + StablePrefabHash(_woodWallPrefab);
                 hash = (hash * 31) + Mathf.RoundToInt(LaneWidth * 1000f);
+                hash = (hash * 31) + Mathf.RoundToInt(_wallHeight * 1000f);
                 foreach (TrackWallPlacement placement in _wallPlacements)
                 {
                     Evaluate(placement.Station, out Vector3 position, out Vector3 tangent, out _, out _);
