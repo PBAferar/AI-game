@@ -154,13 +154,10 @@ namespace ParcelEscape.Track
                 placed++;
             }
 
-            // A fully closed row must stay passable: at least one wall in it has to be breakable.
-            if (isFull && row[0] == TrackWallType.Metal && row[1] == TrackWallType.Metal && row[2] == TrackWallType.Metal)
+            // A fully closed row must stay passable: at least one glass wall (the only breakable type for now).
+            if (isFull && row[0] != TrackWallType.Glass && row[1] != TrackWallType.Glass && row[2] != TrackWallType.Glass)
             {
-                bool hasGlass = feature.GlassWeight > 0f;
-                bool hasWood = feature.WoodWeight > 0f;
-                TrackWallType breakable = hasGlass && (!hasWood || random.NextDouble() < 0.5) ? TrackWallType.Glass : TrackWallType.Wood;
-                row[random.Next(0, LaneCount)] = breakable;
+                row[random.Next(0, LaneCount)] = TrackWallType.Glass;
             }
         }
 

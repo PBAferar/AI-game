@@ -68,7 +68,7 @@ namespace ParcelEscape.Track
         [Header("Auto walls")]
         [Min(1f)] public float RowSpacingMin = 6f;
         [Min(1f)] public float RowSpacingMax = 10f;
-        [Tooltip("Chance that a row is three walls closing the whole track (always with at least one breakable).")]
+        [Tooltip("Chance that a row is three walls closing the whole track (always with at least one glass).")]
         [Range(0f, 1f)] public float FullRowChance = 0.3f;
         [Min(0f)] public float MetalWeight = 1f;
         [Min(0f)] public float GlassWeight = 1f;

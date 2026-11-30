@@ -412,6 +412,14 @@ MonoBehaviour:
   m_EditorClassIdentifier: Assembly-CSharp::ParcelEscape.Track.TrackWall
   _type: 3
   _width: 1.3333334
+  _height: 2
+  _breakable: 0
+  _breakablePart: {fileID: 0}
+  _breakMinMass: 1
+  _shardGrid: {x: 2, y: 3}
+  _shardLifetime: 2.5
+  _shardMass: 0.05
+  _keepSpeed: 0.8
 --- !u!65 &4420646657269867368
 BoxCollider:
   m_ObjectHideFlags: 0
