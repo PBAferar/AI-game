@@ -4,7 +4,10 @@ namespace ParcelEscape
 {
     public sealed class ParcelCamera : MonoBehaviour
     {
-        [SerializeField] private ParcelMovement _target;
+        [Tooltip("Any component implementing IParcelHeading (ParcelMovement, ParcelTumbleController).")]
+        [SerializeField] private MonoBehaviour _target;
+        private IParcelHeading Heading => _target as IParcelHeading;
+        private Vector3 TargetForward => Heading != null && Heading.Forward.sqrMagnitude > 1e-4f ? Heading.Forward : Vector3.forward;
         [SerializeField, Min(0)] private float _followLag = 0.18f;
         private Vector3 _offset;
         private Vector3 _velocity;
@@ -15,7 +18,7 @@ namespace ParcelEscape
         private void Start()
         {
             _focus = _target.transform.position;
-            _heading = Quaternion.LookRotation(_target.Forward);
+            _heading = Quaternion.LookRotation(TargetForward);
             _offset = Quaternion.Inverse(_heading) * (transform.position - _focus);
             _view = Quaternion.Inverse(_heading) * transform.rotation;
         }
@@ -24,7 +27,7 @@ namespace ParcelEscape
         {
             if (Time.deltaTime <= 0f) return;
             Vector3 position = _target.transform.position;
-            Quaternion direction = Quaternion.LookRotation(_target.Forward);
+            Quaternion direction = Quaternion.LookRotation(TargetForward);
             if (_followLag > 0f)
             {
                 _focus = Vector3.SmoothDamp(_focus, position, ref _velocity, _followLag);

@@ -5,7 +5,7 @@ using UnityEngine.InputSystem;
 namespace ParcelEscape
 {
     [RequireComponent(typeof(Rigidbody))]
-    public sealed class ParcelMovement : MonoBehaviour
+    public sealed class ParcelMovement : MonoBehaviour, IParcelHeading
     {
         [SerializeField] private DirectionNode _initialDirectionNode;
         [SerializeField] private float _forwardImpulseForce = 1.3f;

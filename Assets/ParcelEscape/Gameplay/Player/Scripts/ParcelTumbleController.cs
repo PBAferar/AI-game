@@ -1,0 +1,511 @@
+using System;
+using UnityEngine;
+using UnityEngine.InputSystem;
+using ParcelEscape.Track;
+
+namespace ParcelEscape
+{
+    /// <summary>
+    /// Layer 1 of the stylized parcel physics: rhythmic edge-to-edge tumbles ("slinky" beat),
+    /// swipe = one tumble sideways, no yaw drift, face snapping, no wall bounce, fall = death.
+    /// Rigidbody stays dynamic (gravity, contacts, walls work), the controller only steers velocities.
+    /// </summary>
+    [RequireComponent(typeof(Rigidbody), typeof(BoxCollider))]
+    public sealed class ParcelTumbleController : MonoBehaviour, IParcelHeading
+    {
+        public enum TumbleState { Rest, Flip, Air }
+
+        [Header("Track")]
+        [SerializeField] private TrackPath _track;
+        [SerializeField] private Vector3 _fallbackForward = Vector3.forward;
+
+        [Header("Rhythm (slinky)")]
+        [SerializeField] private bool _autoForward = true;
+        [Tooltip("Time of one forward tumble, seconds.")]
+        [SerializeField, Min(0.05f)] private float _flipDuration = 0.3f;
+        [Tooltip("Pause on a face between tumbles — the 'beat'.")]
+        [SerializeField, Min(0f)] private float _restTime = 0.06f;
+        [Tooltip("Controller lets go at this angle; gravity drops the box onto the next face.")]
+        [SerializeField, Range(45f, 90f)] private float _releaseAngle = 75f;
+        [Tooltip("How strictly the body follows the ideal edge pivot motion (per physics step).")]
+        [SerializeField, Range(0.05f, 1f)] private float _flipGrip = 0.6f;
+        [SerializeField] private bool _stopAtObstacles = true;
+
+        [Header("Side step (swipe)")]
+        [SerializeField, Min(0.05f)] private float _sideFlipDuration = 0.24f;
+        [Tooltip("A swipe made during a tumble is kept this long and executed on the next face.")]
+        [SerializeField, Min(0f)] private float _inputBuffer = 0.4f;
+
+        [Header("Settle on a face")]
+        [SerializeField, Min(0f)] private float _settleStrength = 10f;
+        [SerializeField, Range(1f, 30f)] private float _settledAngle = 8f;
+        [SerializeField, Range(0f, 1f)] private float _restSlideDamping = 0.3f;
+        [Tooltip("If the box can't settle this long (e.g. leaning on a wall), it rolls back to the face it started from.")]
+        [SerializeField, Min(0.1f)] private float _stuckTime = 0.35f;
+
+        [Header("Air")]
+        [SerializeField, Min(1f)] private float _fallGravityMultiplier = 1.8f;
+        [SerializeField, Min(0f)] private float _airSpinDamping = 3f;
+        [SerializeField, Min(0f)] private float _airDelay = 0.12f;
+
+        [Header("Walls")]
+        [SerializeField, Range(0f, 1f)] private float _wallBounce = 0f;
+
+        [Header("Death")]
+        [Tooltip("Metres below the nearest track point that count as a fall.")]
+        [SerializeField, Min(1f)] private float _killDepth = 10f;
+
+        [Header("Input")]
+        [SerializeField, Range(0.01f, 0.3f)] private float _swipeScreenFraction = 0.06f;
+        [SerializeField, Min(0.05f)] private float _tapMaxTime = 0.25f;
+
+        [Header("Debug")]
+        [SerializeField] private bool _drawDebug = true;
+
+        /// <summary>Ground impact: speed into the surface (m/s) and the surface normal. For squash &amp; stretch.</summary>
+        public event Action<float, Vector3> Impact;
+        /// <summary>A tumble started: direction and duration.</summary>
+        public event Action<Vector3, float> FlipStarted;
+        /// <summary>Tap — reserved for the jump.</summary>
+        public event Action Tapped;
+        public event Action Died;
+
+        public Vector3 Forward { get; private set; } = Vector3.forward;
+        public TumbleState State => _state;
+        public bool Grounded => _grounded;
+        public Vector3 GroundNormal => _groundNormal;
+
+        private Rigidbody _body;
+        private BoxCollider _box;
+        private TumbleState _state;
+
+        private Vector3 _surfaceForward = Vector3.forward;
+        private Vector3 _trackUp = Vector3.up;
+        private Vector3 _trackPoint;
+        private bool _hasTrackPoint;
+
+        private int _groundContacts;
+        private Vector3 _groundNormalSum;
+        private int _wallContacts;
+        private Vector3 _wallNormalSum;
+        private bool _grounded;
+        private Vector3 _groundNormal = Vector3.up;
+        private bool _touchingWall;
+        private Vector3 _wallNormal;
+
+        private float _restTimer;
+        private float _unsettledTimer;
+        private bool _recovering;
+        private Quaternion _lastFaceRotation = Quaternion.identity;
+        private float _airTimer;
+
+        private Vector3 _flipDir;
+        private Vector3 _flipAxis;
+        private Vector3 _flipPivot;
+        private float _flipOmega;
+        private float _flipAngle;
+        private float _flipTime;
+        private float _flipLength;
+        private bool _flipIsSide;
+
+        private int _pendingSide;
+        private float _pendingTime;
+
+        private Vector2 _pointerStart;
+        private float _pointerStartTime;
+        private bool _pointerDown;
+
+        private Vector3 _spawnPosition;
+        private Quaternion _spawnRotation;
+
+        private void Awake()
+        {
+            _body = GetComponent<Rigidbody>();
+            _box = GetComponent<BoxCollider>();
+            _body.interpolation = RigidbodyInterpolation.Interpolate;
+            _body.collisionDetectionMode = CollisionDetectionMode.ContinuousDynamic;
+            _body.maxAngularVelocity = 25f;
+            _spawnPosition = _body.position;
+            _spawnRotation = _body.rotation;
+            Vector3 flat = Vector3.ProjectOnPlane(_fallbackForward, Vector3.up);
+            if (flat.sqrMagnitude > 1e-4f) Forward = flat.normalized;
+            if (!_track) _track = FindFirstObjectByType<TrackPath>();
+        }
+
+        // ---------------------------------------------------------------- input
+
+        private void Update()
+        {
+            Touchscreen touch = Touchscreen.current;
+            bool touchActive = false;
+            if (touch != null)
+            {
+                var primary = touch.primaryTouch;
+                touchActive = primary.press.isPressed || primary.press.wasReleasedThisFrame;
+                if (primary.press.wasPressedThisFrame) PointerDown(primary.position.ReadValue());
+                else if (primary.press.wasReleasedThisFrame) PointerUp(primary.position.ReadValue());
+            }
+
+            Mouse mouse = Mouse.current;
+            if (mouse != null && !touchActive)
+            {
+                if (mouse.leftButton.wasPressedThisFrame) PointerDown(mouse.position.ReadValue());
+                else if (mouse.leftButton.wasReleasedThisFrame) PointerUp(mouse.position.ReadValue());
+            }
+
+            Keyboard keys = Keyboard.current;
+            if (keys != null)
+            {
+                if (keys.aKey.wasPressedThisFrame || keys.leftArrowKey.wasPressedThisFrame) QueueSide(-1);
+                if (keys.dKey.wasPressedThisFrame || keys.rightArrowKey.wasPressedThisFrame) QueueSide(1);
+                if (keys.spaceKey.wasPressedThisFrame) Tap();
+            }
+        }
+
+        private void PointerDown(Vector2 position)
+        {
+            _pointerDown = true;
+            _pointerStart = position;
+            _pointerStartTime = Time.unscaledTime;
+        }
+
+        private void PointerUp(Vector2 position)
+        {
+            if (!_pointerDown) return;
+            _pointerDown = false;
+            Vector2 delta = position - _pointerStart;
+            float threshold = Mathf.Min(Screen.width, Screen.height) * _swipeScreenFraction;
+            if (Mathf.Abs(delta.x) > threshold && Mathf.Abs(delta.x) > Mathf.Abs(delta.y))
+                QueueSide(delta.x > 0f ? 1 : -1);
+            else if (delta.magnitude < threshold && Time.unscaledTime - _pointerStartTime <= _tapMaxTime)
+                Tap();
+        }
+
+        private void QueueSide(int side)
+        {
+            _pendingSide = side;
+            _pendingTime = Time.time;
+        }
+
+        private void Tap()
+        {
+            Tapped?.Invoke(); // jump comes in the next step
+        }
+
+        // ---------------------------------------------------------------- physics
+
+        private void FixedUpdate()
+        {
+            float dt = Time.fixedDeltaTime;
+            SampleTrack();
+
+            _grounded = _groundContacts > 0;
+            if (_grounded) _groundNormal = _groundNormalSum.normalized;
+            _touchingWall = _wallContacts > 0;
+            if (_touchingWall) _wallNormal = _wallNormalSum.normalized;
+            _groundContacts = 0; _groundNormalSum = Vector3.zero;
+            _wallContacts = 0; _wallNormalSum = Vector3.zero;
+
+            if (_grounded) _airTimer = 0f;
+            else _airTimer += dt;
+
+            switch (_state)
+            {
+                case TumbleState.Flip: StepFlip(dt); break;
+                case TumbleState.Rest: StepRest(dt); break;
+                case TumbleState.Air: StepAir(dt); break;
+            }
+
+            if (_touchingWall) ApplyWall();
+            CheckDeath();
+        }
+
+        private void SampleTrack()
+        {
+            Vector3 forward = _fallbackForward;
+            Vector3 up = Vector3.up;
+            _hasTrackPoint = false;
+            if (_track && _track.Samples.Count > 1)
+            {
+                Transform t = _track.transform;
+                float station = _track.FindNearestStation(t.InverseTransformPoint(_body.position));
+                _track.Evaluate(station, out Vector3 point, out Vector3 tangent, out Vector3 trackUp, out _);
+                _trackPoint = t.TransformPoint(point);
+                forward = t.TransformDirection(tangent);
+                up = t.TransformDirection(trackUp);
+                _hasTrackPoint = true;
+            }
+
+            _trackUp = up.sqrMagnitude > 1e-4f ? up.normalized : Vector3.up;
+            Vector3 surface = Vector3.ProjectOnPlane(forward, _trackUp);
+            if (surface.sqrMagnitude > 1e-4f) _surfaceForward = surface.normalized;
+            Vector3 flat = Vector3.ProjectOnPlane(forward, Vector3.up);
+            if (flat.sqrMagnitude > 1e-4f) Forward = flat.normalized;
+        }
+
+        private void StepRest(float dt)
+        {
+            if (_airTimer > _airDelay) { _state = TumbleState.Air; return; }
+            if (!_grounded) return;
+
+            float angle = _recovering ? SettleTo(_lastFaceRotation) : Settle(_groundNormal);
+            if (angle > _settledAngle)
+            {
+                _unsettledTimer += dt;
+                if (!_recovering && _unsettledTimer > _stuckTime) { _recovering = true; _unsettledTimer = 0f; }
+            }
+            else
+            {
+                _unsettledTimer = 0f;
+                _recovering = false;
+            }
+
+            Vector3 velocity = _body.linearVelocity;
+            Vector3 slide = Vector3.ProjectOnPlane(velocity, _groundNormal);
+            _body.linearVelocity = velocity - slide * _restSlideDamping;
+
+            if (angle <= _settledAngle) _restTimer += dt;
+            if (_restTimer >= _restTime) TryStartNextFlip();
+        }
+
+        private void TryStartNextFlip()
+        {
+            Vector3 up = _groundNormal;
+            Vector3 forward = Vector3.ProjectOnPlane(_surfaceForward, up).normalized;
+
+            if (_pendingSide != 0)
+            {
+                bool fresh = Time.time - _pendingTime <= _inputBuffer;
+                int side = _pendingSide;
+                _pendingSide = 0;
+                if (fresh)
+                {
+                    Vector3 sideDir = Vector3.Cross(up, forward).normalized * side;
+                    if (!IsBlocked(sideDir, up))
+                    {
+                        StartFlip(sideDir, up, _sideFlipDuration, true);
+                        return;
+                    }
+                }
+            }
+
+            if (!_autoForward) return;
+            if (_stopAtObstacles && IsBlocked(forward, up)) return;
+            StartFlip(forward, up, _flipDuration, false);
+        }
+
+        private void StartFlip(Vector3 direction, Vector3 up, float duration, bool isSide)
+        {
+            _flipDir = direction;
+            _lastFaceRotation = _body.rotation;
+            _unsettledTimer = 0f;
+            _recovering = false;
+            _flipAxis = Vector3.Cross(up, direction).normalized;
+            _flipPivot = _body.worldCenterOfMass - up * ExtentAlong(up) + direction * ExtentAlong(direction);
+            _flipOmega = Mathf.PI * 0.5f / duration;
+            _flipAngle = 0f;
+            _flipTime = 0f;
+            _flipLength = duration;
+            _flipIsSide = isSide;
+            _restTimer = 0f;
+            _state = TumbleState.Flip;
+            FlipStarted?.Invoke(direction, duration);
+        }
+
+        private void StepFlip(float dt)
+        {
+            Vector3 omega = _flipAxis * _flipOmega;
+            Vector3 lever = _body.worldCenterOfMass - _flipPivot;
+            Vector3 pivotVelocity = Vector3.Cross(omega, lever);
+
+            _body.angularVelocity = Vector3.Lerp(_body.angularVelocity, omega, _flipGrip);
+            _body.linearVelocity = Vector3.Lerp(_body.linearVelocity, pivotVelocity, _flipGrip);
+
+            _flipAngle += Vector3.Dot(_body.angularVelocity, _flipAxis) * Mathf.Rad2Deg * dt;
+            _flipTime += dt;
+
+            if (_flipAngle >= _releaseAngle || _flipTime > _flipLength * 2.5f)
+            {
+                _restTimer = 0f;
+                _state = TumbleState.Rest; // gravity finishes the tumble -> landing "slap"
+            }
+        }
+
+        private void StepAir(float dt)
+        {
+            if (_body.linearVelocity.y < 0f)
+                _body.AddForce(Physics.gravity * (_fallGravityMultiplier - 1f), ForceMode.Acceleration);
+            _body.angularVelocity *= 1f / (1f + _airSpinDamping * dt);
+
+            if (_grounded)
+            {
+                _restTimer = 0f;
+                _state = TumbleState.Rest;
+            }
+        }
+
+        private void ApplyWall()
+        {
+            Vector3 velocity = _body.linearVelocity;
+            float into = Vector3.Dot(velocity, _wallNormal);
+            if (into < 0f) _body.linearVelocity = velocity - _wallNormal * into * (1f + _wallBounce);
+
+            Vector3 spin = _body.angularVelocity;
+            _body.angularVelocity = spin - _trackUp * Vector3.Dot(spin, _trackUp); // no yaw kick from walls
+
+            if (_state == TumbleState.Flip && _flipIsSide && Vector3.Dot(_flipDir, _wallNormal) < -0.5f)
+            {
+                _restTimer = 0f;
+                _state = TumbleState.Rest;
+            }
+        }
+
+        private void CheckDeath()
+        {
+            float floor = _hasTrackPoint ? _trackPoint.y : _spawnPosition.y;
+            if (_body.position.y < floor - _killDepth) Respawn();
+        }
+
+        public void Respawn()
+        {
+            _body.linearVelocity = Vector3.zero;
+            _body.angularVelocity = Vector3.zero;
+            _body.position = _spawnPosition;
+            _body.rotation = _spawnRotation;
+            transform.SetPositionAndRotation(_spawnPosition, _spawnRotation);
+            _state = TumbleState.Rest;
+            _restTimer = 0f;
+            _pendingSide = 0;
+            Died?.Invoke();
+        }
+
+        // ---------------------------------------------------------------- helpers
+
+        /// <summary>Rotates the box toward the nearest face-down, heading-aligned orientation. Returns the error angle.</summary>
+        private float Settle(Vector3 up)
+        {
+            Quaternion rotation = _body.rotation;
+            Vector3 forward = Vector3.ProjectOnPlane(_surfaceForward, up);
+            if (forward.sqrMagnitude < 1e-4f) return 0f;
+            forward.Normalize();
+
+            Vector3 bodyUp = NearestAxis(rotation, up, -1, out int upIndex);
+            Vector3 bodyForward = NearestAxis(rotation, forward, upIndex, out _);
+            Quaternion fix = Quaternion.LookRotation(forward, up) * Quaternion.Inverse(Quaternion.LookRotation(bodyForward, bodyUp));
+
+            fix.ToAngleAxis(out float angle, out Vector3 axis);
+            if (angle > 180f) angle -= 360f;
+            if (float.IsNaN(axis.x) || float.IsInfinity(axis.x) || Mathf.Abs(angle) < 0.01f) return 0f;
+
+            Vector3 desired = axis.normalized * (angle * Mathf.Deg2Rad * _settleStrength);
+            _body.angularVelocity = Vector3.Lerp(_body.angularVelocity, desired, 0.5f);
+            return Mathf.Abs(angle);
+        }
+
+        private float SettleTo(Quaternion target)
+        {
+            Quaternion fix = target * Quaternion.Inverse(_body.rotation);
+            fix.ToAngleAxis(out float angle, out Vector3 axis);
+            if (angle > 180f) angle -= 360f;
+            if (float.IsNaN(axis.x) || float.IsInfinity(axis.x) || Mathf.Abs(angle) < 0.01f) return 0f;
+            Vector3 desired = axis.normalized * (angle * Mathf.Deg2Rad * _settleStrength);
+            _body.angularVelocity = Vector3.Lerp(_body.angularVelocity, desired, 0.5f);
+            return Mathf.Abs(angle);
+        }
+
+        private static Vector3 NearestAxis(Quaternion rotation, Vector3 target, int skip, out int index)
+        {
+            Vector3 best = Vector3.up;
+            float bestDot = -1f;
+            index = 0;
+            for (int i = 0; i < 3; i++)
+            {
+                if (i == skip) continue;
+                Vector3 axis = rotation * (i == 0 ? Vector3.right : i == 1 ? Vector3.up : Vector3.forward);
+                float dot = Vector3.Dot(axis, target);
+                if (Mathf.Abs(dot) > bestDot)
+                {
+                    bestDot = Mathf.Abs(dot);
+                    best = dot >= 0f ? axis : -axis;
+                    index = i;
+                }
+            }
+            return best;
+        }
+
+        private float ExtentAlong(Vector3 direction)
+        {
+            Vector3 half = Vector3.Scale(_box.size, transform.lossyScale) * 0.5f;
+            Quaternion q = _body.rotation;
+            return Mathf.Abs(Vector3.Dot(q * Vector3.right, direction)) * half.x
+                 + Mathf.Abs(Vector3.Dot(q * Vector3.up, direction)) * half.y
+                 + Mathf.Abs(Vector3.Dot(q * Vector3.forward, direction)) * half.z;
+        }
+
+        private bool IsBlocked(Vector3 direction, Vector3 up)
+        {
+            // The tumble lands one box-length further: check the whole landing cell, centre + both sides.
+            float reach = ExtentAlong(direction) * 3f + 0.05f;
+            Vector3 side = Vector3.Cross(up, direction).normalized;
+            float sideOffset = ExtentAlong(side) * 0.8f;
+            Vector3 centre = _body.worldCenterOfMass;
+            for (int i = -1; i <= 1; i++)
+            {
+                Vector3 origin = centre + side * (sideOffset * i);
+                if (Physics.Raycast(origin, direction, out RaycastHit hit, reach, ~0, QueryTriggerInteraction.Ignore)
+                    && hit.rigidbody != _body
+                    && Mathf.Abs(Vector3.Dot(hit.normal, up)) < 0.5f)
+                    return true;
+            }
+            return false;
+        }
+
+        private void OnCollisionEnter(Collision collision)
+        {
+            Collect(collision);
+            float impact = 0f;
+            Vector3 normal = Vector3.up;
+            for (int i = 0; i < collision.contactCount; i++)
+            {
+                ContactPoint contact = collision.GetContact(i);
+                if (Vector3.Dot(contact.normal, _trackUp) > 0.6f)
+                {
+                    float speed = Vector3.Dot(collision.relativeVelocity, contact.normal);
+                    if (speed > impact) { impact = speed; normal = contact.normal; }
+                }
+            }
+            if (impact > 0.2f) Impact?.Invoke(impact, normal);
+        }
+
+        private void OnCollisionStay(Collision collision) => Collect(collision);
+
+        private void Collect(Collision collision)
+        {
+            for (int i = 0; i < collision.contactCount; i++)
+            {
+                Vector3 normal = collision.GetContact(i).normal;
+                float upDot = Vector3.Dot(normal, _trackUp);
+                if (upDot > 0.6f) { _groundContacts++; _groundNormalSum += normal; }
+                else if (Mathf.Abs(upDot) < 0.5f) { _wallContacts++; _wallNormalSum += normal; }
+            }
+        }
+
+        private void OnDrawGizmos()
+        {
+            if (!_drawDebug || !Application.isPlaying) return;
+            Gizmos.color = Color.cyan;
+            Gizmos.DrawRay(transform.position, Forward * 1.5f);
+            if (_state == TumbleState.Flip)
+            {
+                Gizmos.color = Color.yellow;
+                Gizmos.DrawSphere(_flipPivot, 0.06f);
+                Gizmos.DrawRay(_flipPivot, _flipAxis * 0.6f);
+            }
+            if (_hasTrackPoint)
+            {
+                Gizmos.color = Color.magenta;
+                Gizmos.DrawWireSphere(_trackPoint, 0.15f);
+            }
+        }
+    }
+}

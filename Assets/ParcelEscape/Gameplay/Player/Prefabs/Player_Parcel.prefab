@@ -12,6 +12,7 @@ GameObject:
   - component: {fileID: 4888966930727067294}
   - component: {fileID: 8566851898248484651}
   - component: {fileID: 424853838801250012}
+  - component: {fileID: 5397393933133359335}
   m_Layer: 0
   m_Name: Player_Parcel
   m_TagString: Untagged
@@ -42,7 +43,7 @@ BoxCollider:
   m_PrefabInstance: {fileID: 0}
   m_PrefabAsset: {fileID: 0}
   m_GameObject: {fileID: 4039006764502817635}
-  m_Material: {fileID: 0}
+  m_Material: {fileID: 13400000, guid: 8bea86def08bc77449ee64b2780d3f27, type: 2}
   m_IncludeLayers:
     serializedVersion: 2
     m_Bits: 0
@@ -90,7 +91,7 @@ MonoBehaviour:
   m_PrefabInstance: {fileID: 0}
   m_PrefabAsset: {fileID: 0}
   m_GameObject: {fileID: 4039006764502817635}
-  m_Enabled: 1
+  m_Enabled: 0
   m_EditorHideFlags: 0
   m_Script: {fileID: 11500000, guid: 4421726cda7a53269fa3f935593dfb48, type: 3}
   m_Name: 
@@ -112,6 +113,39 @@ MonoBehaviour:
   _sideTorqueStrength: 0.1
   _torqueRandomness: 0
   _maxSpeed: 8
+--- !u!114 &5397393933133359335
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 4039006764502817635}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: cccd9fe2efaec934390ff604c831909e, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Assembly-CSharp::ParcelEscape.ParcelTumbleController
+  _track: {fileID: 0}
+  _fallbackForward: {x: 0, y: 0, z: 1}
+  _autoForward: 1
+  _flipDuration: 0.3
+  _restTime: 0.06
+  _releaseAngle: 75
+  _flipGrip: 0.6
+  _stopAtObstacles: 1
+  _sideFlipDuration: 0.24
+  _inputBuffer: 0.4
+  _settleStrength: 10
+  _settledAngle: 8
+  _restSlideDamping: 0.3
+  _fallGravityMultiplier: 1.8
+  _airSpinDamping: 3
+  _airDelay: 0.12
+  _wallBounce: 0
+  _killDepth: 10
+  _swipeScreenFraction: 0.06
+  _tapMaxTime: 0.25
+  _drawDebug: 1
 --- !u!1001 &3063867247234933328
 PrefabInstance:
   m_ObjectHideFlags: 0
@@ -122,15 +156,15 @@ PrefabInstance:
     m_Modifications:
     - target: {fileID: -8679921383154817045, guid: 03e556d3d29d5a240ab7b72576d591d2, type: 3}
       propertyPath: m_LocalPosition.x
-      value: -0
+      value: 0
       objectReference: {fileID: 0}
     - target: {fileID: -8679921383154817045, guid: 03e556d3d29d5a240ab7b72576d591d2, type: 3}
       propertyPath: m_LocalPosition.y
-      value: -0.5
+      value: 0
       objectReference: {fileID: 0}
     - target: {fileID: -8679921383154817045, guid: 03e556d3d29d5a240ab7b72576d591d2, type: 3}
       propertyPath: m_LocalPosition.z
-      value: -0
+      value: 0
       objectReference: {fileID: 0}
     - target: {fileID: -8679921383154817045, guid: 03e556d3d29d5a240ab7b72576d591d2, type: 3}
       propertyPath: m_LocalRotation.w

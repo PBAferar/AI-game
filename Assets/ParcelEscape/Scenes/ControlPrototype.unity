@@ -522,7 +522,7 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: 396d1e39bee05049bee9686e6b1c4204, type: 3}
   m_Name: 
   m_EditorClassIdentifier: 
-  _target: {fileID: 3919087868417392905}
+  _target: {fileID: 3919087868417392909}
   _followLag: 1
 --- !u!114 &504
 MonoBehaviour:
@@ -2726,22 +2726,26 @@ PrefabInstance:
       propertyPath: m_Name
       value: Player_Parcel
       objectReference: {fileID: 0}
+    - target: {fileID: 5397393933133359335, guid: 2ce404fbafe77f94298d9775fb19063a, type: 3}
+      propertyPath: _track
+      value: 
+      objectReference: {fileID: 1770260095}
     m_RemovedComponents: []
     m_RemovedGameObjects: []
     m_AddedGameObjects: []
     m_AddedComponents: []
   m_SourcePrefab: {fileID: 100100000, guid: 2ce404fbafe77f94298d9775fb19063a, type: 3}
---- !u!114 &3919087868417392905 stripped
+--- !u!114 &3919087868417392909 stripped
 MonoBehaviour:
-  m_CorrespondingSourceObject: {fileID: 424853838801250012, guid: 2ce404fbafe77f94298d9775fb19063a, type: 3}
+  m_CorrespondingSourceObject: {fileID: 5397393933133359335, guid: 2ce404fbafe77f94298d9775fb19063a, type: 3}
   m_PrefabInstance: {fileID: 3919087868417392904}
   m_PrefabAsset: {fileID: 0}
   m_GameObject: {fileID: 0}
   m_Enabled: 1
   m_EditorHideFlags: 0
-  m_Script: {fileID: 11500000, guid: 4421726cda7a53269fa3f935593dfb48, type: 3}
+  m_Script: {fileID: 11500000, guid: cccd9fe2efaec934390ff604c831909e, type: 3}
   m_Name: 
-  m_EditorClassIdentifier: Assembly-CSharp::ParcelEscape.ParcelMovement
+  m_EditorClassIdentifier: Assembly-CSharp::ParcelEscape.ParcelTumbleController
 --- !u!1660057539 &9223372036854775807
 SceneRoots:
   m_ObjectHideFlags: 0
