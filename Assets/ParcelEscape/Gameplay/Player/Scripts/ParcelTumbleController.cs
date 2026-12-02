@@ -40,6 +40,32 @@ namespace ParcelEscape
         [SerializeField, Range(1, 4)] private int _facesPerPush = 2;
         [SerializeField, Range(0.05f, 1f)] private float _hopSpinGrip = 0.5f;
 
+        [Header("Bonk (hit an obstacle wall)")]
+        [Tooltip("Hitting an obstacle wall knocks the box back with a cartoon backflip.")]
+        [SerializeField] private bool _bonkEnabled = true;
+        [SerializeField, Min(0.1f)] private float _bonkHeight = 0.6f;
+        [Tooltip("Quarter-turns during the knock-back. Each 90° reads as one tumble on a cube: 2 = two tumbles.")]
+        [SerializeField, Range(1, 12)] private int _bonkFaces = 2;
+        [Tooltip("How far back the box flies, metres.")]
+        [SerializeField, Min(0f)] private float _bonkDistance = 1.1f;
+        [Tooltip("Only walls with a TrackWall component (metal/glass/wood) trigger the bonk; borders don't.")]
+        [SerializeField] private bool _bonkOnlyTrackWalls = true;
+
+        [Header("Lanes (runner steering)")]
+        [Tooltip("Swipe/tap changes the target lane; hops fly diagonally into it. Swipes work in the air too.")]
+        [SerializeField] private bool _useLanes = true;
+        [Tooltip("0 = use the track's lane width (floor width / 3).")]
+        [SerializeField, Min(0f)] private float _laneWidthOverride = 0f;
+        [SerializeField, Range(1, 5)] private int _laneCount = 3;
+        [Tooltip("Max sideways speed when steering into a lane, m/s.")]
+        [SerializeField, Min(0.5f)] private float _maxLateralSpeed = 12f;
+        [Tooltip("A swipe later than this before touchdown is applied to the next hop.")]
+        [SerializeField, Min(0f)] private float _minSteerTime = 0.06f;
+        [Tooltip("How fast the sideways speed can change in the air (m/s²). Lower = softer, more floaty lane change.")]
+        [SerializeField, Min(1f)] private float _lateralAcceleration = 45f;
+        [Tooltip("EXPERIMENTAL: physically tilt the somersault axis toward the flight direction. Off = clean face landings; the diagonal look comes from ParcelSquashStretch (visual lean).")]
+        [SerializeField] private bool _spinFollowsFlight = false;
+
         [Header("Side step (swipe)")]
         [SerializeField, Min(0.05f)] private float _sideFlipDuration = 0.15f;
         [Tooltip("A swipe made during a tumble is kept this long and executed on the next face.")]
@@ -49,7 +75,7 @@ namespace ParcelEscape
         [SerializeField, Min(0f)] private float _settleStrength = 10f;
         [SerializeField, Range(1f, 30f)] private float _settledAngle = 8f;
         [SerializeField, Range(0f, 1f)] private float _restSlideDamping = 0.3f;
-        [Tooltip("If the box can't settle this long (e.g. leaning on a wall), it rolls back to the face it started from.")]
+        [Tooltip("If the box can't lie down on a face this long (edge landing, leaning on a wall), it snaps onto the nearest face.")]
         [SerializeField, Min(0.1f)] private float _stuckTime = 0.35f;
 
         [Header("Air")]
@@ -69,6 +95,8 @@ namespace ParcelEscape
         [SerializeField, Min(0.05f)] private float _tapMaxTime = 0.25f;
         [Tooltip("Holding a screen half (or A/D) keeps stepping to that side.")]
         [SerializeField] private bool _holdToRepeat = true;
+        [Tooltip("How long a press must be held before it counts as 'hold' (repeat lane changes).")]
+        [SerializeField, Min(0.05f)] private float _holdDelay = 0.3f;
 
         [Header("Debug")]
         [SerializeField] private bool _drawDebug = true;
@@ -85,6 +113,13 @@ namespace ParcelEscape
         public TumbleState State => _state;
         public bool Grounded => _grounded;
         public Vector3 GroundNormal => _groundNormal;
+        public int TargetLane => _targetLane;
+        public float LaneWidth => _laneWidthOverride > 0f ? _laneWidthOverride : (_track ? _track.LaneWidth : 2.33f);
+        /// <summary>Sideways offset from the track centre line, metres (+ = right).</summary>
+        public float Lateral => _lateral;
+        public event Action<int> LaneChanged;
+        /// <summary>The box hit an obstacle wall and is knocked back.</summary>
+        public event Action Bonked;
 
         private Rigidbody _body;
         private BoxCollider _box;
@@ -94,6 +129,10 @@ namespace ParcelEscape
         private Vector3 _trackUp = Vector3.up;
         private Vector3 _trackPoint;
         private bool _hasTrackPoint;
+        private Vector3 _trackRight = Vector3.right;
+        private float _lateral;
+        private int _targetLane;
+        private bool _lanesReady;
 
         private int _groundContacts;
         private Vector3 _groundNormalSum;
@@ -121,6 +160,10 @@ namespace ParcelEscape
         private Vector3 _hopSpin;
         private float _hopStart;
         private Vector3 _hopPrevVelocity;
+        private float _hopAngle;
+        private float _hopTargetAngle;
+        private bool _isBonk;
+        private bool _bonkPending;
         private float _lastImpactTime = -1f;
 
         private int _pendingSide;
@@ -132,6 +175,7 @@ namespace ParcelEscape
         private int _pointerSide;
         private bool _pointerMoved;
         private int _holdSide;
+        private float _keyPressTime;
 
         private Vector3 _spawnPosition;
         private Quaternion _spawnRotation;
@@ -177,14 +221,15 @@ namespace ParcelEscape
             Keyboard keys = Keyboard.current;
             if (keys != null)
             {
-                if (keys.aKey.wasPressedThisFrame || keys.leftArrowKey.wasPressedThisFrame) QueueSide(-1);
-                if (keys.dKey.wasPressedThisFrame || keys.rightArrowKey.wasPressedThisFrame) QueueSide(1);
-                if (keys.aKey.isPressed || keys.leftArrowKey.isPressed) keyHold = -1;
-                else if (keys.dKey.isPressed || keys.rightArrowKey.isPressed) keyHold = 1;
+                if (keys.aKey.wasPressedThisFrame || keys.leftArrowKey.wasPressedThisFrame) { QueueSide(-1); _keyPressTime = Time.unscaledTime; }
+                if (keys.dKey.wasPressedThisFrame || keys.rightArrowKey.wasPressedThisFrame) { QueueSide(1); _keyPressTime = Time.unscaledTime; }
+                bool heldLongEnough = Time.unscaledTime - _keyPressTime > _holdDelay;
+                if (heldLongEnough && (keys.aKey.isPressed || keys.leftArrowKey.isPressed)) keyHold = -1;
+                else if (heldLongEnough && (keys.dKey.isPressed || keys.rightArrowKey.isPressed)) keyHold = 1;
                 if (keys.wKey.wasPressedThisFrame || keys.upArrowKey.wasPressedThisFrame) JumpRequested?.Invoke(); // Space = pause (review camera)
             }
 
-            int pointerHold = _pointerDown && !_pointerMoved && Time.unscaledTime - _pointerStartTime > _tapMaxTime ? _pointerSide : 0;
+            int pointerHold = _pointerDown && !_pointerMoved && Time.unscaledTime - _pointerStartTime > Mathf.Max(_tapMaxTime, _holdDelay) ? _pointerSide : 0;
             _holdSide = _holdToRepeat ? (pointerHold != 0 ? pointerHold : keyHold) : 0;
         }
 
@@ -225,6 +270,7 @@ namespace ParcelEscape
 
         private void QueueSide(int side)
         {
+            if (UsesLanes) { ShiftLane(side); return; }
             _pendingSide = side;
             _pendingTime = Time.time;
         }
@@ -245,6 +291,8 @@ namespace ParcelEscape
 
             if (_grounded) _airTimer = 0f;
             else _airTimer += dt;
+
+            if (_bonkPending) { _bonkPending = false; StartBonk(); }
 
             switch (_state)
             {
@@ -267,10 +315,11 @@ namespace ParcelEscape
             {
                 Transform t = _track.transform;
                 float station = _track.FindNearestStation(t.InverseTransformPoint(_body.position));
-                _track.Evaluate(station, out Vector3 point, out Vector3 tangent, out Vector3 trackUp, out _);
+                _track.Evaluate(station, out Vector3 point, out Vector3 tangent, out Vector3 trackUp, out Vector3 trackRight);
                 _trackPoint = t.TransformPoint(point);
                 forward = t.TransformDirection(tangent);
                 up = t.TransformDirection(trackUp);
+                _trackRight = t.TransformDirection(trackRight).normalized;
                 _hasTrackPoint = true;
             }
 
@@ -279,6 +328,30 @@ namespace ParcelEscape
             if (surface.sqrMagnitude > 1e-4f) _surfaceForward = surface.normalized;
             Vector3 flat = Vector3.ProjectOnPlane(forward, Vector3.up);
             if (flat.sqrMagnitude > 1e-4f) Forward = flat.normalized;
+
+            if (!_hasTrackPoint)
+            {
+                _trackRight = Vector3.Cross(_trackUp, _surfaceForward).normalized;
+                _trackPoint = _spawnPosition;
+            }
+            _lateral = Vector3.Dot(_body.position - _trackPoint, _trackRight);
+            if (!_lanesReady)
+            {
+                _lanesReady = true;
+                _targetLane = ClampLane(Mathf.RoundToInt(_lateral / LaneWidth));
+            }
+        }
+
+        private bool UsesLanes => _useLanes && _hopHeight > 0.01f;
+        private int ClampLane(int lane) { int half = (_laneCount - 1) / 2; return Mathf.Clamp(lane, -half, _laneCount - 1 - half); }
+        private float TargetLateral => _targetLane * LaneWidth;
+
+        private void ShiftLane(int side)
+        {
+            int lane = ClampLane(_targetLane + side);
+            if (lane == _targetLane) return;
+            _targetLane = lane;
+            LaneChanged?.Invoke(lane);
         }
 
         private void StepRest(float dt)
@@ -286,16 +359,22 @@ namespace ParcelEscape
             if (_airTimer > _airDelay) { _state = TumbleState.Air; return; }
             if (!_grounded) return;
 
-            float angle = _recovering ? SettleTo(_lastFaceRotation) : Settle(_groundNormal);
+            float angle = Settle(_groundNormal);
             if (angle > _settledAngle)
             {
                 _unsettledTimer += dt;
-                if (!_recovering && _unsettledTimer > _stuckTime) { _recovering = true; _unsettledTimer = 0f; }
+                // Can't lie down on a face (edge landing, leaning on something): snap onto the nearest face.
+                // (The old 'roll back to the previous face' aimed 180° away after a hop and could hang forever.)
+                if (_unsettledTimer > _stuckTime)
+                {
+                    SnapToFace(_groundNormal);
+                    _unsettledTimer = 0f;
+                    angle = 0f;
+                }
             }
             else
             {
                 _unsettledTimer = 0f;
-                _recovering = false;
             }
 
             Vector3 velocity = _body.linearVelocity;
@@ -310,6 +389,26 @@ namespace ParcelEscape
         {
             Vector3 up = _groundNormal;
             Vector3 forward = Vector3.ProjectOnPlane(_surfaceForward, up).normalized;
+
+            if (UsesLanes)
+            {
+                if (_holdSide != 0 && Mathf.Abs(TargetLateral - _lateral) < LaneWidth * 0.25f) ShiftLane(_holdSide);
+                if (!_autoForward) return;
+                Vector3 right = Vector3.Cross(up, forward).normalized;
+                float reachForward = 2f * ExtentAlong(forward) * _facesPerPush;
+                float laneError = TargetLateral - _lateral;
+                Vector3 path = forward * reachForward + right * laneError;
+                if (_stopAtObstacles && IsPathBlocked(path, up))
+                {
+                    // Wall ahead: the diagonal is blocked, but a pure sideways hop into the chosen lane may be free.
+                    Vector3 sidePath = right * laneError;
+                    if (Mathf.Abs(laneError) > LaneWidth * 0.25f && !IsPathBlocked(sidePath, up))
+                        StartHop(right * Mathf.Sign(laneError), up, _hopHeight, _facesPerPush, 0f, 0f, false);
+                    return;
+                }
+                StartHop(forward, up);
+                return;
+            }
 
             if (_pendingSide != 0)
             {
@@ -406,6 +505,7 @@ namespace ParcelEscape
             float vertical = Mathf.Min(0f, Vector3.Dot(_body.linearVelocity, up));
             _body.linearVelocity = up * vertical;
             _restTimer = 0f;
+            _isBonk = false;
             _state = TumbleState.Rest;
             _lastImpactTime = Time.time;
             Impact?.Invoke(impact, up);
@@ -414,40 +514,130 @@ namespace ParcelEscape
         /// <summary>Push = small ballistic hop that turns the box N faces and lands it exactly N box-lengths ahead.</summary>
         private void StartHop(Vector3 direction, Vector3 up)
         {
+            StartHop(direction, up, _hopHeight, _facesPerPush, 2f * ExtentAlong(direction) * _facesPerPush, 0f, false);
+        }
+
+        /// <summary>Ballistic hop: height, faces turned, distance along direction. extraAngle squares up a box that is already part-way rotated.</summary>
+        private void StartHop(Vector3 direction, Vector3 up, float height, int faces, float distance, float extraAngle, bool bonk)
+        {
             float g = Mathf.Abs(Physics.gravity.y);
-            float distance = 2f * ExtentAlong(direction) * _facesPerPush;
-            float rise = Mathf.Sqrt(2f * g * _hopHeight);
-            float flight = rise / g + Mathf.Sqrt(2f * _hopHeight / (g * _fallGravityMultiplier));
+            float rise = Mathf.Sqrt(2f * g * height);
+            float flight = rise / g + Mathf.Sqrt(2f * height / (g * _fallGravityMultiplier));
 
             _flipDir = direction;
             _flipAxis = Vector3.Cross(up, direction).normalized;
-            _lastFaceRotation = _body.rotation;
+            if (!bonk) _lastFaceRotation = _body.rotation;
             _unsettledTimer = 0f;
             _recovering = false;
             _restTimer = 0f;
             _flipLength = flight;
-            _hopSpin = _flipAxis * (_facesPerPush * Mathf.PI * 0.5f / flight);
-            _body.linearVelocity = direction * (distance / flight) + up * rise;
+            _hopTargetAngle = faces * 90f + extraAngle;
+            _hopSpin = _flipAxis * (_hopTargetAngle * Mathf.Deg2Rad / flight);
+            _isBonk = bonk;
+
+            Vector3 launch = direction * (distance / flight) + up * rise;
+            if (UsesLanes)
+            {
+                Vector3 laneRight = Vector3.Cross(up, _surfaceForward).normalized;
+                float launchError = TargetLateral - _lateral;
+                float launchSide = Mathf.Clamp(launchError / flight, -_maxLateralSpeed, _maxLateralSpeed);
+                launchSide = Mathf.Sign(launchError) * Mathf.Min(Mathf.Abs(launchSide), Mathf.Sqrt(2f * _lateralAcceleration * Mathf.Abs(launchError)));
+                launch += laneRight * launchSide;
+                Vector3 travel = Vector3.ProjectOnPlane(launch, up);
+                if (_spinFollowsFlight && !bonk && travel.sqrMagnitude > 0.01f)
+                    _hopSpin = Vector3.Cross(up, travel.normalized) * _hopSpin.magnitude;
+            }
+            _body.linearVelocity = launch;
             _body.angularVelocity = _hopSpin;
             _hopPrevVelocity = _body.linearVelocity;
             _hopStart = Time.time;
+            _hopAngle = 0f;
             _state = TumbleState.Hop;
             FlipStarted?.Invoke(direction, flight);
+        }
+
+        /// <summary>Knock-back from an obstacle wall: up and back with a backflip that still lands on a face.</summary>
+        private void StartBonk()
+        {
+            // If the box was mid-somersault, add the leftover part so the backflip ends square.
+            float partial = _state == TumbleState.Hop ? Mathf.Repeat(_hopAngle, 90f) : 0f;
+            StartHop(-_surfaceForward, _trackUp, _bonkHeight, _bonkFaces, _bonkDistance, partial, true);
+            Bonked?.Invoke();
         }
 
         private void StepHop(float dt)
         {
             float age = Time.time - _hopStart;
-            if (age > 0.08f && _grounded)
+            _hopAngle += Vector3.Dot(_body.angularVelocity, _flipAxis) * Mathf.Rad2Deg * dt;
+            float missing = _hopTargetAngle - _hopAngle;
+            float cruise = _hopSpin.magnitude * Mathf.Rad2Deg;
+
+            // A touch while the somersault is far from done is the trailing edge brushing the floor at take-off
+            // (or a glancing contact) — ignore it and keep flying. Only the last part of the turn may finish on the ground.
+            if (age > 0.08f && _grounded && (missing < 60f || age > _flipLength * 1.6f))
             {
-                Land(Mathf.Max(0f, -Vector3.Dot(_hopPrevVelocity, _groundNormal)));
+                // Done -> land. Nearly done -> finish the turn gently ON the ground:
+                // capped spin and no upward push, so the edge can't catapult the box (old multi-flip bug).
+                if (missing < 10f || age > _flipLength * 1.6f)
+                {
+                    Land(Mathf.Max(0f, -Vector3.Dot(_hopPrevVelocity, _groundNormal)));
+                    return;
+                }
+                float roll = Mathf.Min(cruise, missing / 0.12f) * Mathf.Deg2Rad;
+                _body.angularVelocity = Vector3.Lerp(_body.angularVelocity, _flipAxis * roll, _hopSpinGrip);
+                Vector3 v0 = _body.linearVelocity;
+                float lift = Vector3.Dot(v0, _groundNormal);
+                if (lift > 0f) _body.linearVelocity = v0 - _groundNormal * lift;
+                _hopPrevVelocity = _body.linearVelocity;
                 return;
             }
             if (age > _flipLength * 3f) { _state = TumbleState.Air; return; }
 
             if (_body.linearVelocity.y < 0f)
                 _body.AddForce(Physics.gravity * (_fallGravityMultiplier - 1f), ForceMode.Acceleration);
-            _body.angularVelocity = Vector3.Lerp(_body.angularVelocity, _hopSpin, _hopSpinGrip);
+            if (_spinFollowsFlight && !_isBonk)
+                _body.angularVelocity = Vector3.Lerp(_body.angularVelocity, _hopSpin, _hopSpinGrip);
+            else
+            {
+                // Spin timed to the flight: exactly the target angle at the predicted touchdown (capped, no wild spin).
+                float timeLeft = Mathf.Max(0.05f, _flipLength - age);
+                float speed = Mathf.Clamp(missing / timeLeft, 0f, cruise * 1.3f) * Mathf.Deg2Rad;
+                _body.angularVelocity = Vector3.Lerp(_body.angularVelocity, _flipAxis * speed, _hopSpinGrip);
+            }
+            if (UsesLanes)
+            {
+                float remaining = _flipLength - age;
+                if (remaining > _minSteerTime)
+                {
+                    Vector3 right = Vector3.Cross(_trackUp, _surfaceForward).normalized;
+                    float error = TargetLateral - _lateral;
+                    float wanted = Mathf.Clamp(error / remaining, -_maxLateralSpeed, _maxLateralSpeed);
+                    // Braking distance: never faster than what can still stop exactly at the lane centre.
+                    wanted = Mathf.Sign(error) * Mathf.Min(Mathf.Abs(wanted), Mathf.Sqrt(2f * _lateralAcceleration * Mathf.Abs(error)));
+                    Vector3 v = _body.linearVelocity;
+                    float current = Vector3.Dot(v, right);
+                    float next = Mathf.MoveTowards(current, wanted, _lateralAcceleration * dt);
+                    // Arrival: within one step of the lane centre -> stop sideways motion right there (no overshoot, no back-and-forth).
+                    if (Mathf.Abs(error) <= Mathf.Abs(next) * dt || Mathf.Abs(error) < 0.02f) next = error / dt * 0.5f;
+                    if (Mathf.Abs(error) < 0.02f) next = 0f;
+                    _body.linearVelocity = v + right * (next - current);
+                }
+                else
+                {
+                    // Too late to steer: don't carry sideways speed past the lane centre.
+                    Vector3 right2 = Vector3.Cross(_trackUp, _surfaceForward).normalized;
+                    float error2 = TargetLateral - _lateral;
+                    Vector3 v2 = _body.linearVelocity;
+                    float side2 = Vector3.Dot(v2, right2);
+                    if (side2 * error2 <= 0f || Mathf.Abs(error2) < 0.02f) _body.linearVelocity = v2 - right2 * side2;
+                }
+                if (_spinFollowsFlight && !_isBonk)
+                {
+                    Vector3 travel = Vector3.ProjectOnPlane(_body.linearVelocity, _trackUp);
+                    if (travel.sqrMagnitude > 0.01f)
+                        _hopSpin = Vector3.Cross(_trackUp, travel.normalized) * _hopSpin.magnitude;
+                }
+            }
             _hopPrevVelocity = _body.linearVelocity;
         }
 
@@ -492,6 +682,7 @@ namespace ParcelEscape
             _state = TumbleState.Rest;
             _restTimer = 0f;
             _pendingSide = 0;
+            _lanesReady = false;
             Died?.Invoke();
         }
 
@@ -516,6 +707,29 @@ namespace ParcelEscape
             Vector3 desired = axis.normalized * (angle * Mathf.Deg2Rad * _settleStrength);
             _body.angularVelocity = Vector3.Lerp(_body.angularVelocity, desired, 0.5f);
             return Mathf.Abs(angle);
+        }
+
+        /// <summary>Orientation with the nearest face down and the nearest side facing along the track.</summary>
+        private Quaternion NearestFaceRotation(Vector3 up)
+        {
+            Quaternion rotation = _body.rotation;
+            Vector3 forward = Vector3.ProjectOnPlane(_surfaceForward, up);
+            if (forward.sqrMagnitude < 1e-4f) return rotation;
+            forward.Normalize();
+            Vector3 bodyUp = NearestAxis(rotation, up, -1, out int upIndex);
+            Vector3 bodyForward = NearestAxis(rotation, forward, upIndex, out _);
+            Quaternion fix = Quaternion.LookRotation(forward, up) * Quaternion.Inverse(Quaternion.LookRotation(bodyForward, bodyUp));
+            return fix * rotation;
+        }
+
+        private void SnapToFace(Vector3 up)
+        {
+            Quaternion target = NearestFaceRotation(up);
+            _body.angularVelocity = Vector3.zero;
+            _body.linearVelocity = Vector3.zero;
+            _body.rotation = target;
+            _body.position += up * 0.02f;
+            _restTimer = 0f;
         }
 
         private float SettleTo(Quaternion target)
@@ -558,6 +772,26 @@ namespace ParcelEscape
                  + Mathf.Abs(Vector3.Dot(q * Vector3.forward, direction)) * half.z;
         }
 
+        /// <summary>Is anything (wall, obstacle) along the hop path, including the landing spot?</summary>
+        private bool IsPathBlocked(Vector3 path, Vector3 up)
+        {
+            float length = path.magnitude;
+            if (length < 1e-3f) return false;
+            Vector3 direction = path / length;
+            float reach = length + ExtentAlong(direction) + 0.05f;
+            Vector3 side = Vector3.Cross(up, direction).normalized;
+            float sideOffset = ExtentAlong(side) * 0.8f;
+            Vector3 centre = _body.worldCenterOfMass;
+            for (int i = -1; i <= 1; i++)
+            {
+                if (Physics.Raycast(centre + side * (sideOffset * i), direction, out RaycastHit hit, reach, ~0, QueryTriggerInteraction.Ignore)
+                    && hit.rigidbody != _body
+                    && Mathf.Abs(Vector3.Dot(hit.normal, up)) < 0.5f)
+                    return true;
+            }
+            return false;
+        }
+
         private bool IsBlocked(Vector3 direction, Vector3 up, int cells = 1)
         {
             // Check every cell the box will pass/land on, centre + both sides.
@@ -579,6 +813,19 @@ namespace ParcelEscape
         private void OnCollisionEnter(Collision collision)
         {
             Collect(collision);
+            if (_bonkEnabled && !_isBonk && (_state == TumbleState.Hop || _state == TumbleState.Flip))
+            {
+                bool isObstacle = !_bonkOnlyTrackWalls || collision.collider.GetComponentInParent<TrackWall>() != null;
+                for (int i = 0; isObstacle && i < collision.contactCount; i++)
+                {
+                    Vector3 wallNormal = collision.GetContact(i).normal;
+                    if (Mathf.Abs(Vector3.Dot(wallNormal, _trackUp)) < 0.5f && Vector3.Dot(wallNormal, _surfaceForward) < -0.5f)
+                    {
+                        _bonkPending = true;
+                        break;
+                    }
+                }
+            }
             float impact = 0f;
             Vector3 normal = Vector3.up;
             for (int i = 0; i < collision.contactCount; i++)

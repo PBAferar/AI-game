@@ -32,9 +32,22 @@ namespace ParcelEscape
 
         [Header("Slinky lag (top trails the rotation)")]
         [SerializeField, Min(0f)] private float _lagFromSpin = 0.035f;
+        [Tooltip("Top trails sideways motion (lane change lean).")]
+        [SerializeField, Min(0f)] private float _lagFromSideSpeed = 0.03f;
         [SerializeField, Min(1f)] private float _lagStiffness = 170f;
         [SerializeField, Min(0f)] private float _lagDamping = 6f;
         [SerializeField, Range(0f, 0.6f)] private float _maxLag = 0.3f;
+
+        [Header("Lane change lean (visual only)")]
+        [Tooltip("The model turns its nose toward the flight direction (fraction of the real angle).")]
+        [SerializeField, Range(0f, 1f)] private float _yawToFlight = 0.6f;
+        [SerializeField, Range(0f, 60f)] private float _maxYaw = 30f;
+        [Tooltip("Bank into the lane change, degrees per 1 m/s of sideways speed.")]
+        [SerializeField, Min(0f)] private float _rollPerSpeed = 4f;
+        [SerializeField, Range(0f, 45f)] private float _maxRoll = 18f;
+        [SerializeField, Min(1f)] private float _leanStiffness = 140f;
+        [SerializeField, Min(0f)] private float _leanDamping = 24f;
+        [SerializeField] private Transform _visual;
 
         [Header("Debug")]
         [SerializeField] private bool _enabledInEditMode;
@@ -47,6 +60,8 @@ namespace ParcelEscape
         private Vector3 _lag;           // world offset of the top, perpendicular to up
         private Vector3 _lagVelocity;
         private Vector3 _up = Vector3.up;
+        private Quaternion _visualRest = Quaternion.identity;
+        private float _yaw, _yawVelocity, _roll, _rollVelocity;
 
         public float Squash => _squash;
 
@@ -92,6 +107,9 @@ namespace ParcelEscape
                 _rest.Add(t.localPosition);
             }
 
+            if (!_visual) _visual = transform.Find("Model");
+            if (_visual) _visualRest = _visual.localRotation;
+
             var skin = GetComponentInChildren<SkinnedMeshRenderer>();
             if (skin)
             {
@@ -126,10 +144,32 @@ namespace ParcelEscape
             float h = dt / steps;
             Vector3 spin = _body ? _body.angularVelocity : Vector3.zero;
             Vector3 lagTarget = -Vector3.Cross(spin, _up) * _lagFromSpin;            // top trails the rotation
+            if (_body && _controller)
+            {
+                Vector3 v = Vector3.ProjectOnPlane(_body.linearVelocity, _up);
+                Vector3 fwd = Vector3.ProjectOnPlane(_controller.Forward, _up).normalized;
+                Vector3 sideways = v - fwd * Vector3.Dot(v, fwd);
+                lagTarget += -sideways * _lagFromSideSpeed;
+            }
             lagTarget = Vector3.ProjectOnPlane(lagTarget, _up);
             lagTarget = Vector3.ClampMagnitude(lagTarget, _maxLag);
+            float yawTarget = 0f, rollTarget = 0f;
+            if (_body && _controller && _controller.State == ParcelTumbleController.TumbleState.Hop)
+            {
+                Vector3 fwd = Vector3.ProjectOnPlane(_controller.Forward, _up).normalized;
+                Vector3 v = Vector3.ProjectOnPlane(_body.linearVelocity, _up);
+                Vector3 right = Vector3.Cross(_up, fwd);
+                float side = Vector3.Dot(v, right);
+                float ahead = Mathf.Max(0.5f, Vector3.Dot(v, fwd));
+                yawTarget = Mathf.Clamp(Mathf.Atan2(side, ahead) * Mathf.Rad2Deg * _yawToFlight, -_maxYaw, _maxYaw);
+                rollTarget = Mathf.Clamp(-side * _rollPerSpeed, -_maxRoll, _maxRoll);
+            }
             for (int i = 0; i < steps; i++)
             {
+                _yawVelocity += (_leanStiffness * (yawTarget - _yaw) - _leanDamping * _yawVelocity) * h;
+                _yaw += _yawVelocity * h;
+                _rollVelocity += (_leanStiffness * (rollTarget - _roll) - _leanDamping * _rollVelocity) * h;
+                _roll += _rollVelocity * h;
                 _squashVelocity += (-_squashStiffness * _squash - _squashDamping * _squashVelocity) * h;
                 _squash += _squashVelocity * h;
                 _lagVelocity += (_lagStiffness * (lagTarget - _lag) - _lagDamping * _lagVelocity) * h;
@@ -138,7 +178,19 @@ namespace ParcelEscape
             _squash = Mathf.Clamp(_squash, -_maxStretch, _maxSquash);
             _lag = Vector3.ClampMagnitude(Vector3.ProjectOnPlane(_lag, _up), _maxLag);
 
+            ApplyLean();
             Apply();
+        }
+
+        /// <summary>Extra visual rotation of the model around the box centre (world axes). Physics never sees it.</summary>
+        private void ApplyLean()
+        {
+            if (!_visual) return;
+            _visual.localRotation = _visualRest;
+            if (Mathf.Abs(_yaw) < 0.01f && Mathf.Abs(_roll) < 0.01f) return;
+            Vector3 fwd = _controller ? Vector3.ProjectOnPlane(_controller.Forward, _up).normalized : transform.forward;
+            Quaternion extra = Quaternion.AngleAxis(_yaw, _up) * Quaternion.AngleAxis(_roll, fwd);
+            _visual.rotation = extra * _visual.rotation;
         }
 
         private void Apply()
@@ -172,6 +224,8 @@ namespace ParcelEscape
                 if (_bones[i]) _bones[i].localPosition = _rest[i];
             _squash = _squashVelocity = 0f;
             _lag = _lagVelocity = Vector3.zero;
+            _yaw = _yawVelocity = _roll = _rollVelocity = 0f;
+            if (_visual) _visual.localRotation = _visualRest;
         }
     }
 }

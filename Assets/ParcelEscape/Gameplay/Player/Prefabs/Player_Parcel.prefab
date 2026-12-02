@@ -134,10 +134,22 @@ MonoBehaviour:
   _brakeAngle: 70
   _landingSpeed: 0.45
   _flipGrip: 0.6
-  _stopAtObstacles: 1
+  _stopAtObstacles: 0
   _hopHeight: 0.45
   _facesPerPush: 2
   _hopSpinGrip: 0.5
+  _bonkEnabled: 1
+  _bonkHeight: 0.6
+  _bonkFaces: 2
+  _bonkDistance: 1.1
+  _bonkOnlyTrackWalls: 1
+  _useLanes: 1
+  _laneWidthOverride: 0
+  _laneCount: 3
+  _maxLateralSpeed: 12
+  _minSteerTime: 0.06
+  _lateralAcceleration: 45
+  _spinFollowsFlight: 0
   _sideFlipDuration: 0.15
   _inputBuffer: 0.4
   _settleStrength: 10
@@ -152,6 +164,7 @@ MonoBehaviour:
   _swipeScreenFraction: 0.06
   _tapMaxTime: 0.25
   _holdToRepeat: 1
+  _holdDelay: 0.3
   _drawDebug: 1
 --- !u!114 &5287993306919079326
 MonoBehaviour:
@@ -175,9 +188,17 @@ MonoBehaviour:
   _maxStretch: 0.3
   _bulge: 0.9
   _lagFromSpin: 0.035
+  _lagFromSideSpeed: 0.03
   _lagStiffness: 170
   _lagDamping: 6
   _maxLag: 0.3
+  _yawToFlight: 0.6
+  _maxYaw: 30
+  _rollPerSpeed: 4
+  _maxRoll: 18
+  _leanStiffness: 140
+  _leanDamping: 24
+  _visual: {fileID: 3247010094501135803}
   _enabledInEditMode: 0
 --- !u!1001 &3063867247234933328
 PrefabInstance:
