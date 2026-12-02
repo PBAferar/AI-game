@@ -181,7 +181,7 @@ namespace ParcelEscape
                 if (keys.dKey.wasPressedThisFrame || keys.rightArrowKey.wasPressedThisFrame) QueueSide(1);
                 if (keys.aKey.isPressed || keys.leftArrowKey.isPressed) keyHold = -1;
                 else if (keys.dKey.isPressed || keys.rightArrowKey.isPressed) keyHold = 1;
-                if (keys.spaceKey.wasPressedThisFrame || keys.wKey.wasPressedThisFrame || keys.upArrowKey.wasPressedThisFrame) JumpRequested?.Invoke();
+                if (keys.wKey.wasPressedThisFrame || keys.upArrowKey.wasPressedThisFrame) JumpRequested?.Invoke(); // Space = pause (review camera)
             }
 
             int pointerHold = _pointerDown && !_pointerMoved && Time.unscaledTime - _pointerStartTime > _tapMaxTime ? _pointerSide : 0;

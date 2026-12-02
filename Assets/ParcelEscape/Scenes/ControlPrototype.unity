@@ -1165,8 +1165,9 @@ GameObject:
   - component: {fileID: 463779565}
   - component: {fileID: 463779564}
   - component: {fileID: 463779563}
+  - component: {fileID: 463779567}
   m_Layer: 0
-  m_Name: Camera_Side55
+  m_Name: Camera_Orbit
   m_TagString: MainCamera
   m_Icon: {fileID: 0}
   m_NavMeshLayer: 0
@@ -1223,7 +1224,7 @@ MonoBehaviour:
   m_PrefabInstance: {fileID: 0}
   m_PrefabAsset: {fileID: 0}
   m_GameObject: {fileID: 463779562}
-  m_Enabled: 1
+  m_Enabled: 0
   m_EditorHideFlags: 0
   m_Script: {fileID: 11500000, guid: 396d1e39bee05049bee9686e6b1c4204, type: 3}
   m_Name: 
@@ -1296,6 +1297,31 @@ Transform:
   m_Children: []
   m_Father: {fileID: 0}
   m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
+--- !u!114 &463779567
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 463779562}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 3c7abd796b3602649ba8184a5434cc86, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Assembly-CSharp::ParcelEscape.ParcelOrbitCamera
+  _target: {fileID: 3919087868417392909}
+  _azimuth: 55
+  _elevation: 30
+  _distance: 7.5
+  _lookHeight: 0.2
+  _followLag: 0.12
+  _followHeading: 1
+  _ignoreHops: 1
+  _verticalLag: 0.25
+  _presetBlend: 6
+  _orbitSpeed: 120
+  _mouseOrbit: 0.25
+  _showHelp: 1
 --- !u!4 &511664482 stripped
 Transform:
   m_CorrespondingSourceObject: {fileID: -8679921383154817045, guid: 03e556d3d29d5a240ab7b72576d591d2, type: 3}
