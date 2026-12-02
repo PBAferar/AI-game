@@ -1,0 +1,177 @@
+using System.Collections.Generic;
+using UnityEngine;
+
+namespace ParcelEscape
+{
+    /// <summary>
+    /// Layers 2-3 of the stylized parcel: cartoon deformation, visual only (the collider never changes).
+    /// Drives the 3x3x3 lattice bones (L_ijk) of the parcel rig in WORLD axes, so it works whatever face is down:
+    ///  - squash on impact / stretch on push-off and in the air, volume preserved, anchored at the floor;
+    ///  - bulge: the middle swells when squashed and pinches in when stretched;
+    ///  - slinky lag: the top trails behind the rotation and overshoots after landing (spring).
+    /// </summary>
+    [DefaultExecutionOrder(100)]
+    public sealed class ParcelSquashStretch : MonoBehaviour
+    {
+        [SerializeField] private ParcelTumbleController _controller;
+        [SerializeField] private Transform _latticeRoot;
+
+        [Header("Squash / stretch (spring)")]
+        [Tooltip("Squash added per 1 m/s of landing speed.")]
+        [SerializeField, Min(0f)] private float _impactSquash = 1.3f;
+        [Tooltip("Stretch kick when a push / tumble starts.")]
+        [SerializeField, Min(0f)] private float _pushStretch = 1.2f;
+        [SerializeField, Min(1f)] private float _squashStiffness = 260f;
+        [Tooltip("Lower = more wobbles after a hit.")]
+        [SerializeField, Min(0f)] private float _squashDamping = 9f;
+        [SerializeField, Range(0.05f, 0.6f)] private float _maxSquash = 0.35f;
+        [SerializeField, Range(0.05f, 0.6f)] private float _maxStretch = 0.3f;
+
+        [Header("Bulge (middle swells / pinches)")]
+        [SerializeField, Min(0f)] private float _bulge = 0.9f;
+
+        [Header("Slinky lag (top trails the rotation)")]
+        [SerializeField, Min(0f)] private float _lagFromSpin = 0.035f;
+        [SerializeField, Min(1f)] private float _lagStiffness = 170f;
+        [SerializeField, Min(0f)] private float _lagDamping = 6f;
+        [SerializeField, Range(0f, 0.6f)] private float _maxLag = 0.3f;
+
+        [Header("Debug")]
+        [SerializeField] private bool _enabledInEditMode;
+
+        private readonly List<Transform> _bones = new List<Transform>();
+        private readonly List<Vector3> _rest = new List<Vector3>();
+        private Rigidbody _body;
+        private float _squash;          // + squashed, - stretched
+        private float _squashVelocity;
+        private Vector3 _lag;           // world offset of the top, perpendicular to up
+        private Vector3 _lagVelocity;
+        private Vector3 _up = Vector3.up;
+
+        public float Squash => _squash;
+
+        private void Awake()
+        {
+            if (!_controller) _controller = GetComponent<ParcelTumbleController>();
+            _body = GetComponent<Rigidbody>();
+            CollectBones();
+        }
+
+        private void OnEnable()
+        {
+            if (!_controller) return;
+            _controller.Impact += OnImpact;
+            _controller.FlipStarted += OnFlipStarted;
+        }
+
+        private void OnDisable()
+        {
+            if (_controller)
+            {
+                _controller.Impact -= OnImpact;
+                _controller.FlipStarted -= OnFlipStarted;
+            }
+            RestorePose();
+        }
+
+        private void CollectBones()
+        {
+            _bones.Clear();
+            _rest.Clear();
+            if (!_latticeRoot)
+            {
+                foreach (Transform t in GetComponentsInChildren<Transform>(true))
+                    if (t.name == "Root" && t.parent && t.parent.name.Contains("Rig")) { _latticeRoot = t; break; }
+            }
+            if (!_latticeRoot) { Debug.LogWarning("[ParcelSquashStretch] Lattice root not found", this); enabled = false; return; }
+
+            foreach (Transform t in _latticeRoot)
+            {
+                if (!t.name.StartsWith("L_")) continue;
+                _bones.Add(t);
+                _rest.Add(t.localPosition);
+            }
+
+            var skin = GetComponentInChildren<SkinnedMeshRenderer>();
+            if (skin)
+            {
+                Bounds b = skin.localBounds;
+                b.extents *= 1.6f; // room for the deformation, no culling pops
+                skin.localBounds = b;
+            }
+        }
+
+        private void OnImpact(float speed, Vector3 normal)
+        {
+            _squashVelocity += speed * _impactSquash;
+        }
+
+        private void OnFlipStarted(Vector3 direction, float duration)
+        {
+            _squashVelocity -= _pushStretch;
+        }
+
+        private void LateUpdate()
+        {
+            if (_bones.Count == 0) return;
+            float dt = Time.deltaTime;
+            if (dt <= 0f) return;
+
+            // -- frame: up = the floor we stand on (world), smoothed
+            Vector3 targetUp = _controller && _controller.Grounded ? _controller.GroundNormal : Vector3.up;
+            _up = Vector3.Slerp(_up, targetUp, 1f - Mathf.Exp(-dt * 12f)).normalized;
+
+            // -- squash spring (semi-implicit Euler, a few substeps for stability)
+            int steps = Mathf.CeilToInt(dt / 0.005f);
+            float h = dt / steps;
+            Vector3 spin = _body ? _body.angularVelocity : Vector3.zero;
+            Vector3 lagTarget = -Vector3.Cross(spin, _up) * _lagFromSpin;            // top trails the rotation
+            lagTarget = Vector3.ProjectOnPlane(lagTarget, _up);
+            lagTarget = Vector3.ClampMagnitude(lagTarget, _maxLag);
+            for (int i = 0; i < steps; i++)
+            {
+                _squashVelocity += (-_squashStiffness * _squash - _squashDamping * _squashVelocity) * h;
+                _squash += _squashVelocity * h;
+                _lagVelocity += (_lagStiffness * (lagTarget - _lag) - _lagDamping * _lagVelocity) * h;
+                _lag += _lagVelocity * h;
+            }
+            _squash = Mathf.Clamp(_squash, -_maxStretch, _maxSquash);
+            _lag = Vector3.ClampMagnitude(Vector3.ProjectOnPlane(_lag, _up), _maxLag);
+
+            Apply();
+        }
+
+        private void Apply()
+        {
+            Vector3 centre = _latticeRoot.position;
+            float half = 0f;
+            for (int i = 0; i < _bones.Count; i++)
+                half = Mathf.Max(half, Mathf.Abs(Vector3.Dot(_latticeRoot.TransformVector(_rest[i]), _up)));
+            if (half < 1e-4f) return;
+
+            Vector3 floor = -_up * half;                       // anchor: the face on the ground stays put
+            float scaleUp = 1f - _squash;
+            float scaleSide = 1f / Mathf.Sqrt(Mathf.Max(0.2f, scaleUp)); // volume preservation
+
+            for (int i = 0; i < _bones.Count; i++)
+            {
+                Vector3 d = _latticeRoot.TransformVector(_rest[i]) - floor;
+                float along = Vector3.Dot(d, _up);
+                Vector3 side = d - _up * along;
+                float h01 = Mathf.Clamp01(along / (2f * half));    // 0 floor .. 1 top
+                float middle = 4f * h01 * (1f - h01);              // 0 at floor/top, 1 in the middle
+                float sideScale = scaleSide * (1f + _bulge * _squash * middle);
+                Vector3 moved = _up * (along * scaleUp) + side * sideScale + _lag * (h01 * h01);
+                _bones[i].position = centre + floor + moved;
+            }
+        }
+
+        private void RestorePose()
+        {
+            for (int i = 0; i < _bones.Count; i++)
+                if (_bones[i]) _bones[i].localPosition = _rest[i];
+            _squash = _squashVelocity = 0f;
+            _lag = _lagVelocity = Vector3.zero;
+        }
+    }
+}

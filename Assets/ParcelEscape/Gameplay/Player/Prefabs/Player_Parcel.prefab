@@ -13,6 +13,7 @@ GameObject:
   - component: {fileID: 8566851898248484651}
   - component: {fileID: 424853838801250012}
   - component: {fileID: 5397393933133359335}
+  - component: {fileID: 5287993306919079326}
   m_Layer: 0
   m_Name: Player_Parcel
   m_TagString: Untagged
@@ -128,16 +129,21 @@ MonoBehaviour:
   _track: {fileID: 0}
   _fallbackForward: {x: 0, y: 0, z: 1}
   _autoForward: 1
-  _flipDuration: 0.3
-  _restTime: 0.06
-  _releaseAngle: 75
+  _flipDuration: 0.18
+  _restTime: 0.03
+  _brakeAngle: 70
+  _landingSpeed: 0.45
   _flipGrip: 0.6
   _stopAtObstacles: 1
-  _sideFlipDuration: 0.24
+  _hopHeight: 0.45
+  _facesPerPush: 2
+  _hopSpinGrip: 0.5
+  _sideFlipDuration: 0.15
   _inputBuffer: 0.4
   _settleStrength: 10
   _settledAngle: 8
   _restSlideDamping: 0.3
+  _stuckTime: 0.35
   _fallGravityMultiplier: 1.8
   _airSpinDamping: 3
   _airDelay: 0.12
@@ -145,7 +151,34 @@ MonoBehaviour:
   _killDepth: 10
   _swipeScreenFraction: 0.06
   _tapMaxTime: 0.25
+  _holdToRepeat: 1
   _drawDebug: 1
+--- !u!114 &5287993306919079326
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 4039006764502817635}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 4c45c737c2982af4e817dfed43f31280, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Assembly-CSharp::ParcelEscape.ParcelSquashStretch
+  _controller: {fileID: 5397393933133359335}
+  _latticeRoot: {fileID: 2892951030063224555}
+  _impactSquash: 1.3
+  _pushStretch: 1.2
+  _squashStiffness: 260
+  _squashDamping: 9
+  _maxSquash: 0.35
+  _maxStretch: 0.3
+  _bulge: 0.9
+  _lagFromSpin: 0.035
+  _lagStiffness: 170
+  _lagDamping: 6
+  _maxLag: 0.3
+  _enabledInEditMode: 0
 --- !u!1001 &3063867247234933328
 PrefabInstance:
   m_ObjectHideFlags: 0
@@ -203,6 +236,11 @@ PrefabInstance:
     m_AddedGameObjects: []
     m_AddedComponents: []
   m_SourcePrefab: {fileID: 100100000, guid: 03e556d3d29d5a240ab7b72576d591d2, type: 3}
+--- !u!4 &2892951030063224555 stripped
+Transform:
+  m_CorrespondingSourceObject: {fileID: 189389389105771707, guid: 03e556d3d29d5a240ab7b72576d591d2, type: 3}
+  m_PrefabInstance: {fileID: 3063867247234933328}
+  m_PrefabAsset: {fileID: 0}
 --- !u!4 &3247010094501135803 stripped
 Transform:
   m_CorrespondingSourceObject: {fileID: -8679921383154817045, guid: 03e556d3d29d5a240ab7b72576d591d2, type: 3}

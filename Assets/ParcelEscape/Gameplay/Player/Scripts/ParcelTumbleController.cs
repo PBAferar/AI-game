@@ -13,7 +13,7 @@ namespace ParcelEscape
     [RequireComponent(typeof(Rigidbody), typeof(BoxCollider))]
     public sealed class ParcelTumbleController : MonoBehaviour, IParcelHeading
     {
-        public enum TumbleState { Rest, Flip, Air }
+        public enum TumbleState { Rest, Flip, Hop, Air }
 
         [Header("Track")]
         [SerializeField] private TrackPath _track;
@@ -22,17 +22,26 @@ namespace ParcelEscape
         [Header("Rhythm (slinky)")]
         [SerializeField] private bool _autoForward = true;
         [Tooltip("Time of one forward tumble, seconds.")]
-        [SerializeField, Min(0.05f)] private float _flipDuration = 0.3f;
+        [SerializeField, Min(0.05f)] private float _flipDuration = 0.18f;
         [Tooltip("Pause on a face between tumbles — the 'beat'.")]
-        [SerializeField, Min(0f)] private float _restTime = 0.06f;
-        [Tooltip("Controller lets go at this angle; gravity drops the box onto the next face.")]
-        [SerializeField, Range(45f, 90f)] private float _releaseAngle = 75f;
+        [SerializeField, Min(0f)] private float _restTime = 0.03f;
+        [Tooltip("From this angle the tumble brakes before touching the next face.")]
+        [SerializeField, Range(45f, 89f)] private float _brakeAngle = 70f;
+        [Tooltip("Rotation speed at touchdown, as a fraction of the cruise speed. Lower = softer landing.")]
+        [SerializeField, Range(0.1f, 1f)] private float _landingSpeed = 0.45f;
         [Tooltip("How strictly the body follows the ideal edge pivot motion (per physics step).")]
-        [SerializeField, Range(0.05f, 1f)] private float _flipGrip = 0.6f;
+        [SerializeField, Range(0.05f, 1f)] private float _flipGrip = 0.85f;
         [SerializeField] private bool _stopAtObstacles = true;
 
+        [Header("Push = hop (forward)")]
+        [Tooltip("Height of the little hop each push gives. 0 = plain tumble on the floor.")]
+        [SerializeField, Min(0f)] private float _hopHeight = 0.45f;
+        [Tooltip("How many faces the box turns per push (1 face = one box length forward).")]
+        [SerializeField, Range(1, 4)] private int _facesPerPush = 2;
+        [SerializeField, Range(0.05f, 1f)] private float _hopSpinGrip = 0.5f;
+
         [Header("Side step (swipe)")]
-        [SerializeField, Min(0.05f)] private float _sideFlipDuration = 0.24f;
+        [SerializeField, Min(0.05f)] private float _sideFlipDuration = 0.15f;
         [Tooltip("A swipe made during a tumble is kept this long and executed on the next face.")]
         [SerializeField, Min(0f)] private float _inputBuffer = 0.4f;
 
@@ -58,6 +67,8 @@ namespace ParcelEscape
         [Header("Input")]
         [SerializeField, Range(0.01f, 0.3f)] private float _swipeScreenFraction = 0.06f;
         [SerializeField, Min(0.05f)] private float _tapMaxTime = 0.25f;
+        [Tooltip("Holding a screen half (or A/D) keeps stepping to that side.")]
+        [SerializeField] private bool _holdToRepeat = true;
 
         [Header("Debug")]
         [SerializeField] private bool _drawDebug = true;
@@ -66,8 +77,8 @@ namespace ParcelEscape
         public event Action<float, Vector3> Impact;
         /// <summary>A tumble started: direction and duration.</summary>
         public event Action<Vector3, float> FlipStarted;
-        /// <summary>Tap — reserved for the jump.</summary>
-        public event Action Tapped;
+        /// <summary>Swipe up / Space — reserved for the jump.</summary>
+        public event Action JumpRequested;
         public event Action Died;
 
         public Vector3 Forward { get; private set; } = Vector3.forward;
@@ -107,6 +118,10 @@ namespace ParcelEscape
         private float _flipTime;
         private float _flipLength;
         private bool _flipIsSide;
+        private Vector3 _hopSpin;
+        private float _hopStart;
+        private Vector3 _hopPrevVelocity;
+        private float _lastImpactTime = -1f;
 
         private int _pendingSide;
         private float _pendingTime;
@@ -114,6 +129,9 @@ namespace ParcelEscape
         private Vector2 _pointerStart;
         private float _pointerStartTime;
         private bool _pointerDown;
+        private int _pointerSide;
+        private bool _pointerMoved;
+        private int _holdSide;
 
         private Vector3 _spawnPosition;
         private Quaternion _spawnRotation;
@@ -143,6 +161,7 @@ namespace ParcelEscape
                 var primary = touch.primaryTouch;
                 touchActive = primary.press.isPressed || primary.press.wasReleasedThisFrame;
                 if (primary.press.wasPressedThisFrame) PointerDown(primary.position.ReadValue());
+                else if (primary.press.isPressed) PointerHeld(primary.position.ReadValue());
                 else if (primary.press.wasReleasedThisFrame) PointerUp(primary.position.ReadValue());
             }
 
@@ -150,23 +169,39 @@ namespace ParcelEscape
             if (mouse != null && !touchActive)
             {
                 if (mouse.leftButton.wasPressedThisFrame) PointerDown(mouse.position.ReadValue());
+                else if (mouse.leftButton.isPressed) PointerHeld(mouse.position.ReadValue());
                 else if (mouse.leftButton.wasReleasedThisFrame) PointerUp(mouse.position.ReadValue());
             }
 
+            int keyHold = 0;
             Keyboard keys = Keyboard.current;
             if (keys != null)
             {
                 if (keys.aKey.wasPressedThisFrame || keys.leftArrowKey.wasPressedThisFrame) QueueSide(-1);
                 if (keys.dKey.wasPressedThisFrame || keys.rightArrowKey.wasPressedThisFrame) QueueSide(1);
-                if (keys.spaceKey.wasPressedThisFrame) Tap();
+                if (keys.aKey.isPressed || keys.leftArrowKey.isPressed) keyHold = -1;
+                else if (keys.dKey.isPressed || keys.rightArrowKey.isPressed) keyHold = 1;
+                if (keys.spaceKey.wasPressedThisFrame || keys.wKey.wasPressedThisFrame || keys.upArrowKey.wasPressedThisFrame) JumpRequested?.Invoke();
             }
+
+            int pointerHold = _pointerDown && !_pointerMoved && Time.unscaledTime - _pointerStartTime > _tapMaxTime ? _pointerSide : 0;
+            _holdSide = _holdToRepeat ? (pointerHold != 0 ? pointerHold : keyHold) : 0;
         }
+
+        private float SwipeThreshold => Mathf.Min(Screen.width, Screen.height) * _swipeScreenFraction;
 
         private void PointerDown(Vector2 position)
         {
             _pointerDown = true;
+            _pointerMoved = false;
             _pointerStart = position;
             _pointerStartTime = Time.unscaledTime;
+            _pointerSide = position.x < Screen.width * 0.5f ? -1 : 1;
+        }
+
+        private void PointerHeld(Vector2 position)
+        {
+            if (_pointerDown && (position - _pointerStart).magnitude > SwipeThreshold) _pointerMoved = true;
         }
 
         private void PointerUp(Vector2 position)
@@ -174,22 +209,24 @@ namespace ParcelEscape
             if (!_pointerDown) return;
             _pointerDown = false;
             Vector2 delta = position - _pointerStart;
-            float threshold = Mathf.Min(Screen.width, Screen.height) * _swipeScreenFraction;
-            if (Mathf.Abs(delta.x) > threshold && Mathf.Abs(delta.x) > Mathf.Abs(delta.y))
-                QueueSide(delta.x > 0f ? 1 : -1);
-            else if (delta.magnitude < threshold && Time.unscaledTime - _pointerStartTime <= _tapMaxTime)
-                Tap();
+            float threshold = SwipeThreshold;
+            bool quick = Time.unscaledTime - _pointerStartTime <= _tapMaxTime;
+
+            if (delta.magnitude > threshold)
+            {
+                if (Mathf.Abs(delta.x) > Mathf.Abs(delta.y)) QueueSide(delta.x > 0f ? 1 : -1); // swipe left/right
+                else if (delta.y > 0f) JumpRequested?.Invoke();                                 // swipe up
+            }
+            else if (quick)
+            {
+                QueueSide(_pointerSide); // tap on a screen half = one step to that side
+            }
         }
 
         private void QueueSide(int side)
         {
             _pendingSide = side;
             _pendingTime = Time.time;
-        }
-
-        private void Tap()
-        {
-            Tapped?.Invoke(); // jump comes in the next step
         }
 
         // ---------------------------------------------------------------- physics
@@ -213,6 +250,7 @@ namespace ParcelEscape
             {
                 case TumbleState.Flip: StepFlip(dt); break;
                 case TumbleState.Rest: StepRest(dt); break;
+                case TumbleState.Hop: StepHop(dt); break;
                 case TumbleState.Air: StepAir(dt); break;
             }
 
@@ -289,9 +327,21 @@ namespace ParcelEscape
                 }
             }
 
+            if (_holdSide != 0)
+            {
+                Vector3 holdDir = Vector3.Cross(up, forward).normalized * _holdSide;
+                if (!IsBlocked(holdDir, up))
+                {
+                    StartFlip(holdDir, up, _sideFlipDuration, true);
+                    return;
+                }
+            }
+
             if (!_autoForward) return;
-            if (_stopAtObstacles && IsBlocked(forward, up)) return;
-            StartFlip(forward, up, _flipDuration, false);
+            bool hop = _hopHeight > 0.01f;
+            if (_stopAtObstacles && IsBlocked(forward, up, hop ? _facesPerPush : 1)) return;
+            if (hop) StartHop(forward, up);
+            else StartFlip(forward, up, _flipDuration, false);
         }
 
         private void StartFlip(Vector3 direction, Vector3 up, float duration, bool isSide)
@@ -314,21 +364,91 @@ namespace ParcelEscape
 
         private void StepFlip(float dt)
         {
-            Vector3 omega = _flipAxis * _flipOmega;
+            float angle = FlipAngle();
+            _flipTime += dt;
+            if (angle >= 88.5f || _flipTime > _flipLength * 3f)
+            {
+                Touchdown();
+                return;
+            }
+
+            float t = Mathf.InverseLerp(_brakeAngle, 90f, angle);
+            float speed = _flipOmega * Mathf.Lerp(1f, _landingSpeed, t);
+            Vector3 omega = _flipAxis * speed;
             Vector3 lever = _body.worldCenterOfMass - _flipPivot;
             Vector3 pivotVelocity = Vector3.Cross(omega, lever);
 
             _body.angularVelocity = Vector3.Lerp(_body.angularVelocity, omega, _flipGrip);
             _body.linearVelocity = Vector3.Lerp(_body.linearVelocity, pivotVelocity, _flipGrip);
+        }
 
-            _flipAngle += Vector3.Dot(_body.angularVelocity, _flipAxis) * Mathf.Rad2Deg * dt;
-            _flipTime += dt;
+        /// <summary>Rotation done since the tumble started, around the tumble axis (degrees).</summary>
+        private float FlipAngle()
+        {
+            Quaternion delta = _body.rotation * Quaternion.Inverse(_lastFaceRotation);
+            delta.ToAngleAxis(out float angle, out Vector3 axis);
+            if (angle > 180f) angle -= 360f;
+            if (float.IsNaN(axis.x) || float.IsInfinity(axis.x)) return 0f;
+            return angle * Vector3.Dot(axis.normalized, _flipAxis);
+        }
 
-            if (_flipAngle >= _releaseAngle || _flipTime > _flipLength * 2.5f)
+        /// <summary>Edge tumble reached the next face.</summary>
+        private void Touchdown()
+        {
+            Land(_flipOmega * _landingSpeed * ExtentAlong(_flipDir));
+        }
+
+        /// <summary>The box lands on a face: kill spin and slide, report the impact (for squash).</summary>
+        private void Land(float impact)
+        {
+            Vector3 up = _grounded ? _groundNormal : _trackUp;
+            _body.angularVelocity = Vector3.zero;
+            float vertical = Mathf.Min(0f, Vector3.Dot(_body.linearVelocity, up));
+            _body.linearVelocity = up * vertical;
+            _restTimer = 0f;
+            _state = TumbleState.Rest;
+            _lastImpactTime = Time.time;
+            Impact?.Invoke(impact, up);
+        }
+
+        /// <summary>Push = small ballistic hop that turns the box N faces and lands it exactly N box-lengths ahead.</summary>
+        private void StartHop(Vector3 direction, Vector3 up)
+        {
+            float g = Mathf.Abs(Physics.gravity.y);
+            float distance = 2f * ExtentAlong(direction) * _facesPerPush;
+            float rise = Mathf.Sqrt(2f * g * _hopHeight);
+            float flight = rise / g + Mathf.Sqrt(2f * _hopHeight / (g * _fallGravityMultiplier));
+
+            _flipDir = direction;
+            _flipAxis = Vector3.Cross(up, direction).normalized;
+            _lastFaceRotation = _body.rotation;
+            _unsettledTimer = 0f;
+            _recovering = false;
+            _restTimer = 0f;
+            _flipLength = flight;
+            _hopSpin = _flipAxis * (_facesPerPush * Mathf.PI * 0.5f / flight);
+            _body.linearVelocity = direction * (distance / flight) + up * rise;
+            _body.angularVelocity = _hopSpin;
+            _hopPrevVelocity = _body.linearVelocity;
+            _hopStart = Time.time;
+            _state = TumbleState.Hop;
+            FlipStarted?.Invoke(direction, flight);
+        }
+
+        private void StepHop(float dt)
+        {
+            float age = Time.time - _hopStart;
+            if (age > 0.08f && _grounded)
             {
-                _restTimer = 0f;
-                _state = TumbleState.Rest; // gravity finishes the tumble -> landing "slap"
+                Land(Mathf.Max(0f, -Vector3.Dot(_hopPrevVelocity, _groundNormal)));
+                return;
             }
+            if (age > _flipLength * 3f) { _state = TumbleState.Air; return; }
+
+            if (_body.linearVelocity.y < 0f)
+                _body.AddForce(Physics.gravity * (_fallGravityMultiplier - 1f), ForceMode.Acceleration);
+            _body.angularVelocity = Vector3.Lerp(_body.angularVelocity, _hopSpin, _hopSpinGrip);
+            _hopPrevVelocity = _body.linearVelocity;
         }
 
         private void StepAir(float dt)
@@ -337,11 +457,7 @@ namespace ParcelEscape
                 _body.AddForce(Physics.gravity * (_fallGravityMultiplier - 1f), ForceMode.Acceleration);
             _body.angularVelocity *= 1f / (1f + _airSpinDamping * dt);
 
-            if (_grounded)
-            {
-                _restTimer = 0f;
-                _state = TumbleState.Rest;
-            }
+            if (_grounded) Land(Mathf.Max(0f, -_body.linearVelocity.y));
         }
 
         private void ApplyWall()
@@ -442,10 +558,10 @@ namespace ParcelEscape
                  + Mathf.Abs(Vector3.Dot(q * Vector3.forward, direction)) * half.z;
         }
 
-        private bool IsBlocked(Vector3 direction, Vector3 up)
+        private bool IsBlocked(Vector3 direction, Vector3 up, int cells = 1)
         {
-            // The tumble lands one box-length further: check the whole landing cell, centre + both sides.
-            float reach = ExtentAlong(direction) * 3f + 0.05f;
+            // Check every cell the box will pass/land on, centre + both sides.
+            float reach = ExtentAlong(direction) * (2f * cells + 1f) + 0.05f;
             Vector3 side = Vector3.Cross(up, direction).normalized;
             float sideOffset = ExtentAlong(side) * 0.8f;
             Vector3 centre = _body.worldCenterOfMass;
@@ -474,7 +590,12 @@ namespace ParcelEscape
                     if (speed > impact) { impact = speed; normal = contact.normal; }
                 }
             }
-            if (impact > 0.2f) Impact?.Invoke(impact, normal);
+            // Landings driven by the controller report their own impact; here only 'free' hits (falls, bumps).
+            if (impact > 0.2f && Time.time - _lastImpactTime > 0.12f && _state != TumbleState.Hop && _state != TumbleState.Flip)
+            {
+                _lastImpactTime = Time.time;
+                Impact?.Invoke(impact, normal);
+            }
         }
 
         private void OnCollisionStay(Collision collision) => Collect(collision);
