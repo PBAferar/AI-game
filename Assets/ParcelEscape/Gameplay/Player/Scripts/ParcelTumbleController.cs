@@ -18,6 +18,8 @@ namespace ParcelEscape
         [Header("Track")]
         [SerializeField] private TrackPath _track;
         [SerializeField] private Vector3 _fallbackForward = Vector3.forward;
+        [Tooltip("Use whichever track is under the box (several tracks / levels, e.g. after a fan launch).")]
+        [SerializeField] private bool _autoSwitchTracks = true;
 
         [Header("Rhythm (slinky)")]
         [SerializeField] private bool _autoForward = true;
@@ -39,6 +41,24 @@ namespace ParcelEscape
         [Tooltip("How many faces the box turns per push (1 face = one box length forward).")]
         [SerializeField, Range(1, 4)] private int _facesPerPush = 2;
         [SerializeField, Range(0.05f, 1f)] private float _hopSpinGrip = 0.5f;
+
+        [Header("Jump (swipe up / W / Up)")]
+        [Tooltip("How high the box centre rises. 1.5 clears a 0.7 m barrier and reaches a window 1.0-2.6 m.")]
+        [SerializeField, Min(0.1f)] private float _jumpHeight = 1.5f;
+        [Tooltip("Jump length in box lengths.")]
+        [SerializeField, Min(0.5f)] private float _jumpLength = 4f;
+        [Tooltip("Quarter-turns during the jump (4 = one full somersault).")]
+        [SerializeField, Range(0, 8)] private int _jumpFaces = 4;
+        [Tooltip("A jump pressed mid-hop is kept this long and fires on the next touchdown.")]
+        [SerializeField, Min(0f)] private float _jumpBuffer = 0.9f;
+        [Tooltip("Pressed right after a hop took off: turn that hop into the jump instead of waiting.")]
+        [SerializeField, Min(0f)] private float _jumpTakeoffGrace = 0.1f;
+        [Tooltip("Runner-style assist: if a low barrier / window wall is ahead, stretch the jump so its highest point is right above it.")]
+        [SerializeField] private bool _jumpAssist = true;
+        [Tooltip("How far ahead the assist looks, metres.")]
+        [SerializeField, Min(1f)] private float _jumpAssistRange = 7f;
+        [Tooltip("Longest assisted jump, in box lengths.")]
+        [SerializeField, Min(1f)] private float _jumpAssistMaxLength = 7f;
 
         [Header("Bonk (hit an obstacle wall)")]
         [Tooltip("Hitting an obstacle wall knocks the box back with a cartoon backflip.")]
@@ -120,6 +140,15 @@ namespace ParcelEscape
         public event Action<int> LaneChanged;
         /// <summary>The box hit an obstacle wall and is knocked back.</summary>
         public event Action Bonked;
+        public event Action Jumped;
+        public bool IsJumping => _isJump && _state == TumbleState.Hop;
+        public bool IsLaunching => _isLaunch && _state == TumbleState.Hop;
+        /// <summary>0..1 progress of a fan lift.</summary>
+        public float LiftProgress => IsLaunching ? Mathf.Clamp01((Time.time - _hopStart) / Mathf.Max(0.01f, _liftDuration)) : 0f;
+        /// <summary>True during the crouch before the fan pops the box up.</summary>
+        public bool LiftAnticipating => IsLaunching && Time.time - _hopStart < _liftAnticipation;
+        public TrackPath CurrentTrack => _track;
+        public event Action Launched;
 
         private Rigidbody _body;
         private BoxCollider _box;
@@ -163,6 +192,14 @@ namespace ParcelEscape
         private float _hopAngle;
         private float _hopTargetAngle;
         private bool _isBonk;
+        private bool _isJump;
+        private bool _isLaunch;
+        private float _hopLandRise;
+        private Vector3 _liftStart, _liftTarget, _liftRight, _liftAnchor;
+        private Quaternion _liftUpright;
+        private float _liftApexY, _liftDuration, _liftTargetLateral;
+        private TrackPath[] _tracks;
+        private float _jumpRequestTime = -10f;
         private bool _bonkPending;
         private float _lastImpactTime = -1f;
 
@@ -192,6 +229,7 @@ namespace ParcelEscape
             Vector3 flat = Vector3.ProjectOnPlane(_fallbackForward, Vector3.up);
             if (flat.sqrMagnitude > 1e-4f) Forward = flat.normalized;
             if (!_track) _track = FindFirstObjectByType<TrackPath>();
+            _tracks = FindObjectsByType<TrackPath>(FindObjectsSortMode.None);
         }
 
         // ---------------------------------------------------------------- input
@@ -226,7 +264,7 @@ namespace ParcelEscape
                 bool heldLongEnough = Time.unscaledTime - _keyPressTime > _holdDelay;
                 if (heldLongEnough && (keys.aKey.isPressed || keys.leftArrowKey.isPressed)) keyHold = -1;
                 else if (heldLongEnough && (keys.dKey.isPressed || keys.rightArrowKey.isPressed)) keyHold = 1;
-                if (keys.wKey.wasPressedThisFrame || keys.upArrowKey.wasPressedThisFrame) JumpRequested?.Invoke(); // Space = pause (review camera)
+                if (keys.wKey.wasPressedThisFrame || keys.upArrowKey.wasPressedThisFrame) RequestJump(); // Space = pause (review camera)
             }
 
             int pointerHold = _pointerDown && !_pointerMoved && Time.unscaledTime - _pointerStartTime > Mathf.Max(_tapMaxTime, _holdDelay) ? _pointerSide : 0;
@@ -260,7 +298,7 @@ namespace ParcelEscape
             if (delta.magnitude > threshold)
             {
                 if (Mathf.Abs(delta.x) > Mathf.Abs(delta.y)) QueueSide(delta.x > 0f ? 1 : -1); // swipe left/right
-                else if (delta.y > 0f) JumpRequested?.Invoke();                                 // swipe up
+                else if (delta.y > 0f) RequestJump();                                 // swipe up
             }
             else if (quick)
             {
@@ -293,6 +331,8 @@ namespace ParcelEscape
             else _airTimer += dt;
 
             if (_bonkPending) { _bonkPending = false; StartBonk(); }
+            if (JumpPending && _state == TumbleState.Hop && !_isBonk && !_isJump && Time.time - _hopStart <= _jumpTakeoffGrace)
+                DoJump(); // just took off: upgrade this hop into the jump
 
             switch (_state)
             {
@@ -311,6 +351,8 @@ namespace ParcelEscape
             Vector3 forward = _fallbackForward;
             Vector3 up = Vector3.up;
             _hasTrackPoint = false;
+            TrackPath picked = PickTrack();
+            if (picked) _track = picked;
             if (_track && _track.Samples.Count > 1)
             {
                 Transform t = _track.transform;
@@ -340,6 +382,30 @@ namespace ParcelEscape
                 _lanesReady = true;
                 _targetLane = ClampLane(Mathf.RoundToInt(_lateral / LaneWidth));
             }
+        }
+
+        /// <summary>The track under the box: closest surface below it within the track width; otherwise the nearest one.</summary>
+        private TrackPath PickTrack()
+        {
+            if (!_autoSwitchTracks || _tracks == null || _tracks.Length <= 1) return _track;
+            Vector3 position = _body.position;
+            TrackPath best = null, nearest = null;
+            float bestHeight = float.MaxValue, nearestDistance = float.MaxValue;
+            foreach (TrackPath track in _tracks)
+            {
+                if (!track || !track.isActiveAndEnabled || track.Samples.Count < 2) continue;
+                Transform t = track.transform;
+                float station = track.FindNearestStation(t.InverseTransformPoint(position));
+                track.Evaluate(station, out Vector3 point, out _, out Vector3 trackUp, out _);
+                Vector3 surface = t.TransformPoint(point);
+                Vector3 up = t.TransformDirection(trackUp).normalized;
+                Vector3 offset = position - surface;
+                float height = Vector3.Dot(offset, up);
+                float side = (offset - up * height).magnitude;
+                if (offset.magnitude < nearestDistance) { nearestDistance = offset.magnitude; nearest = track; }
+                if (side <= track.Profile.HalfOuterWidth + 1f && height > -1f && height < bestHeight) { bestHeight = height; best = track; }
+            }
+            return best ? best : nearest;
         }
 
         private bool UsesLanes => _useLanes && _hopHeight > 0.01f;
@@ -389,6 +455,8 @@ namespace ParcelEscape
         {
             Vector3 up = _groundNormal;
             Vector3 forward = Vector3.ProjectOnPlane(_surfaceForward, up).normalized;
+
+            if (JumpPending) { DoJump(); return; }
 
             if (UsesLanes)
             {
@@ -506,6 +574,8 @@ namespace ParcelEscape
             _body.linearVelocity = up * vertical;
             _restTimer = 0f;
             _isBonk = false;
+            _isJump = false;
+            _isLaunch = false;
             _state = TumbleState.Rest;
             _lastImpactTime = Time.time;
             Impact?.Invoke(impact, up);
@@ -518,11 +588,13 @@ namespace ParcelEscape
         }
 
         /// <summary>Ballistic hop: height, faces turned, distance along direction. extraAngle squares up a box that is already part-way rotated.</summary>
-        private void StartHop(Vector3 direction, Vector3 up, float height, int faces, float distance, float extraAngle, bool bonk)
+        private void StartHop(Vector3 direction, Vector3 up, float height, int faces, float distance, float extraAngle, bool bonk, float landRise = 0f)
         {
             float g = Mathf.Abs(Physics.gravity.y);
             float rise = Mathf.Sqrt(2f * g * height);
-            float flight = rise / g + Mathf.Sqrt(2f * height / (g * _fallGravityMultiplier));
+            float drop = Mathf.Max(0.05f, height - landRise);
+            float flight = rise / g + Mathf.Sqrt(2f * drop / (g * _fallGravityMultiplier));
+            _hopLandRise = landRise;
 
             _flipDir = direction;
             _flipAxis = Vector3.Cross(up, direction).normalized;
@@ -556,6 +628,232 @@ namespace ParcelEscape
             FlipStarted?.Invoke(direction, flight);
         }
 
+        // A jump pressed during a knock-back waits for the landing, otherwise it is kept for Jump Buffer seconds.
+        /// <summary>
+        /// Fan / air lift: the box is carried up softly along a curve (ease in/out), turns lazily and floats down
+        /// onto the landing point (e.g. a higher track). Cartoon lift, not a trampoline. Lane changes still work.
+        /// </summary>
+        public void Launch(Vector3 landingPoint, float apexAboveLanding, int faces, float duration = 2.2f, Vector3? liftAnchor = null)
+        {
+            Vector3 up = Vector3.up;
+            Vector3 forward = Vector3.ProjectOnPlane(_surfaceForward, up).normalized;
+            float halfHeight = ExtentAlong(up);
+            _liftStart = _body.position;
+            _liftAnchor = liftAnchor ?? _liftStart;
+            _liftUpright = NearestFaceRotation(Vector3.up); // straighten up in the air stream
+            _liftTarget = landingPoint + up * halfHeight;
+            _liftApexY = Mathf.Max(_liftStart.y, _liftTarget.y) + apexAboveLanding;
+            _liftDuration = Mathf.Max(0.5f, duration);
+            _liftRight = Vector3.Cross(up, forward).normalized;
+            _liftTargetLateral = Vector3.Dot(_liftTarget - _trackPoint, _trackRight);
+
+            _flipDir = forward;
+            _flipAxis = _liftRight;
+            _lastFaceRotation = _body.rotation;
+            _hopTargetAngle = faces * 90f;
+            _hopAngle = 0f;
+            _hopSpin = _flipAxis * (_hopTargetAngle * Mathf.Deg2Rad / _liftDuration);
+            _hopStart = Time.time;
+            _flipLength = _liftDuration;
+            _restTimer = 0f;
+            _isBonk = false;
+            _isJump = false;
+            _isLaunch = true;
+            _jumpRequestTime = -10f;
+            _state = TumbleState.Hop;
+            FlipStarted?.Invoke(forward, _liftDuration);
+            Launched?.Invoke();
+        }
+
+        private static float Smooth(float t) { t = Mathf.Clamp01(t); return t * t * (3f - 2f * t); }
+
+        [Header("Fan lift (cartoon)")]
+        [Tooltip("Crouch on the fan before it pops the box up, seconds.")]
+        [SerializeField, Min(0f)] private float _liftAnticipation = 0.18f;
+        [Tooltip("Hang time at the top: 0 = even speed, 0.9 = very fast pop and long float at the apex.")]
+        [SerializeField, Range(0f, 0.95f)] private float _liftHang = 0.55f;
+        [Tooltip("The arc first curls back over the fan by this much, metres (wind-up built into the arc).")]
+        [SerializeField] private float _liftCurlBack = 0.6f;
+        [Tooltip("Extra height of the arc top above the fan's apex setting, metres.")]
+        [SerializeField] private float _liftArcExtra = 0.3f;
+        [Tooltip("Somersault over the whole flight, degrees (multiple of 90). Slows down at the apex with the motion.")]
+        [SerializeField] private float _liftFlip = 90f;
+        [Tooltip("Lazy twirl around the vertical, overlapping the flip, degrees (multiple of 90).")]
+        [SerializeField] private float _liftTwirl = 180f;
+        [Tooltip("Wobble tilt in the air stream, degrees (fades out).")]
+        [SerializeField, Min(0f)] private float _liftWobble = 8f;
+        [Tooltip("Side-to-side sway in the air stream, metres (fades out).")]
+        [SerializeField, Min(0f)] private float _liftSway = 0.15f;
+
+        /// <summary>Flight time 0..1 after the crouch (-1 while crouching).</summary>
+        private float LiftFlightT(float t)
+        {
+            float a = Mathf.Clamp01(_liftAnticipation / _liftDuration);
+            return t < a ? -1f : (t - a) / Mathf.Max(0.01f, 1f - a);
+        }
+
+        /// <summary>Time warp: fast pop, slow float at the apex, speeding up into the landing (continuous speed, never stops).</summary>
+        private float LiftWarp(float f)
+        {
+            f = Mathf.Clamp01(f);
+            return f + _liftHang * Mathf.Sin(f * Mathf.PI * 2f) / (Mathf.PI * 2f);
+        }
+
+        /// <summary>Current flight speed 0..1 (1 = the pop / the drop, low = floating at the apex).</summary>
+        public float LiftSpeed01
+        {
+            get
+            {
+                if (!IsLaunching) return 0f;
+                float f = LiftFlightT(LiftProgress);
+                if (f < 0f) return 0f;
+                return (1f + _liftHang * Mathf.Cos(f * Mathf.PI * 2f)) / (1f + _liftHang);
+            }
+        }
+
+        /// <summary>Arc at warped time u: two half-parabolas meeting at the apex (u = 0.5, where the motion is slowest); horizontally it curls back, then glides over.</summary>
+        private Vector3 LiftBezier(float u, out Vector3 p0)
+        {
+            Vector3 fwd = Vector3.Cross(_liftRight, Vector3.up).normalized;
+            Vector3 target = _liftTarget + _liftRight * (TargetLateral - _liftTargetLateral);
+            p0 = new Vector3(_liftAnchor.x, _liftStart.y - 0.12f, _liftAnchor.z);
+            float top = _liftApexY + _liftArcExtra;
+            const float ua = 0.5f;
+            float y = u < ua ? top - (top - p0.y) * Sq(1f - u / ua)
+                             : top - (top - target.y) * Sq((u - ua) / (1f - ua));
+            Vector3 flat = Vector3.Lerp(p0, target, Smooth(u));                   // glide over, slow out of the fan, slow into the landing
+            flat -= fwd * (_liftCurlBack * Mathf.Sin(Mathf.PI * Mathf.Clamp01(u / 0.6f)) * (1f - u)); // curl back over the fan first
+            flat.y = y;
+            return flat;
+        }
+
+        private static float Sq(float x) => x * x;
+
+        /// <summary>One continuous cartoon arc: crouch -> pop up (curl back) -> float at the apex -> drop onto the landing.</summary>
+        private Vector3 LiftPoint(float t)
+        {
+            t = Mathf.Clamp01(t);
+            float f = LiftFlightT(t);
+            Vector3 p0;
+            if (f < 0f)                                                           // crouch: slide onto the fan centre and sink
+            {
+                LiftBezier(0f, out p0);
+                float a = Mathf.Clamp01(_liftAnticipation / _liftDuration);
+                float k = Smooth(t / a);
+                Vector3 low = new Vector3(p0.x, _liftStart.y, p0.z);
+                return Vector3.Lerp(_liftStart, low, k) - Vector3.up * (0.12f * k);
+            }
+            Vector3 p = LiftBezier(LiftWarp(f), out p0);
+            p += _liftRight * (Mathf.Sin(f * Mathf.PI * 3f) * _liftSway * (1f - f));
+            return p;
+        }
+
+        /// <summary>Overlapping rotation: flip over the whole flight (eased with the motion), twirl and wobble offset in time.</summary>
+        private Quaternion LiftRotation(float t)
+        {
+            float f = Mathf.Max(0f, LiftFlightT(Mathf.Clamp01(t)));
+            float u = LiftWarp(f);
+            float pitch = _liftFlip * u;
+            float yaw = _liftTwirl * Smooth((u - 0.08f) / 0.75f);
+            float roll = Mathf.Sin(f * Mathf.PI * 3f + 0.8f) * _liftWobble * (1f - f) * Mathf.Clamp01(f * 6f);
+            return Quaternion.AngleAxis(yaw, Vector3.up) * Quaternion.AngleAxis(pitch, _liftRight) * Quaternion.AngleAxis(roll, _flipDir) * _liftUpright;
+        }
+
+        private static Vector3 AngularVelocityBetween(Quaternion from, Quaternion to, float dt)
+        {
+            Quaternion delta = to * Quaternion.Inverse(from);
+            delta.ToAngleAxis(out float angle, out Vector3 axis);
+            if (angle > 180f) angle -= 360f;
+            if (float.IsNaN(axis.x) || Mathf.Abs(angle) < 1e-4f) return Vector3.zero;
+            return axis.normalized * (angle * Mathf.Deg2Rad / dt);
+        }
+
+        private void StepLift(float dt)
+        {
+            float t = (Time.time - _hopStart) / _liftDuration;
+            if (t >= 1f || (t > 0.97f && _grounded))
+            {
+                if (_hopTargetAngle < 1f) _body.MoveRotation(LiftRotation(1f)); // land square on a face
+                Land(3.5f); // cartoon 'plop' on the upper track
+                return;
+            }
+            // Position along the curve with an eased speed profile; the rigidbody is steered there by velocity.
+            float next = Mathf.Min(1f, t + dt / _liftDuration);
+            Vector3 wanted = (LiftPoint(next) - _body.position) / dt;
+            _body.linearVelocity = Vector3.Lerp(_body.linearVelocity, wanted, 0.85f);
+
+            if (_hopTargetAngle < 1f)
+            {
+                // Cartoon turn: follow the scripted orientation (feed-forward) and pull back onto it (correction).
+                Quaternion now = LiftRotation(t);
+                Quaternion ahead = LiftRotation(Mathf.Min(1f, t + dt / _liftDuration));
+                Vector3 feed = AngularVelocityBetween(now, ahead, dt);
+                Vector3 correct = AngularVelocityBetween(_body.rotation, now, 1f) * 6f;
+                _body.angularVelocity = Vector3.Lerp(_body.angularVelocity, feed + correct, 0.8f);
+                return;
+            }
+            // Lazy somersault, eased like the path.
+            _hopAngle += Vector3.Dot(_body.angularVelocity, _flipAxis) * Mathf.Rad2Deg * dt;
+            float angleNext = _hopTargetAngle * Smooth(Mathf.Min(1f, t + dt / _liftDuration));
+            float spin = Mathf.Max(0f, (angleNext - _hopAngle) / dt) * Mathf.Deg2Rad;
+            _body.angularVelocity = Vector3.Lerp(_body.angularVelocity, _flipAxis * spin, 0.6f);
+        }
+
+        private bool JumpPending => Time.time - _jumpRequestTime <= _jumpBuffer
+                                    || (_isBonk && _state == TumbleState.Hop && _jumpRequestTime >= _hopStart);
+
+        private void RequestJump()
+        {
+            _jumpRequestTime = Time.time;
+            JumpRequested?.Invoke();
+        }
+
+        /// <summary>Big hop: clears low barriers and gaps, reaches window glass. Lane steering still works in the air.</summary>
+        private void DoJump()
+        {
+            _jumpRequestTime = -10f;
+            Vector3 up = _grounded ? _groundNormal : _trackUp;
+            Vector3 forward = Vector3.ProjectOnPlane(_surfaceForward, up).normalized;
+            float boxLength = 2f * ExtentAlong(forward);
+            float distance = boxLength * _jumpLength;
+            if (_jumpAssist && FindJumpObstacle(forward, up, out float toObstacle))
+            {
+                // Put the top of the arc over the obstacle, and always land past it.
+                float g = Mathf.Abs(Physics.gravity.y);
+                float rise = Mathf.Sqrt(2f * g * _jumpHeight);
+                float up_t = rise / g;
+                float flight = up_t + Mathf.Sqrt(2f * _jumpHeight / (g * _fallGravityMultiplier));
+                float apexShare = up_t / flight;
+                distance = Mathf.Max(toObstacle / apexShare, toObstacle + boxLength + 0.8f);
+                distance = Mathf.Min(distance, boxLength * _jumpAssistMaxLength);
+            }
+            StartHop(forward, up, _jumpHeight, _jumpFaces, distance, 0f, false);
+            _isJump = true;
+            Jumped?.Invoke();
+        }
+
+        /// <summary>Distance (box centre -> obstacle centre) to the next jumpable obstacle in front: low barrier or window wall.</summary>
+        private bool FindJumpObstacle(Vector3 forward, Vector3 up, out float distance)
+        {
+            distance = 0f;
+            Vector3 half = new Vector3(ExtentAlong(Vector3.Cross(up, forward)) * 0.9f, 0.25f, 0.05f);
+            Quaternion frame = Quaternion.LookRotation(forward, up);
+            RaycastHit[] hits = Physics.BoxCastAll(_body.worldCenterOfMass, half, forward, frame, _jumpAssistRange, ~0, QueryTriggerInteraction.Ignore);
+            float best = float.MaxValue;
+            foreach (RaycastHit hit in hits)
+            {
+                if (hit.rigidbody == _body || hit.distance <= 0f) continue;
+                var obstacle = hit.collider.GetComponentInParent<ParcelObstacle>();
+                if (!obstacle || obstacle.Kind == ParcelObstacleKind.Wall) continue;
+                float thickness = Mathf.Abs(Vector3.Dot(hit.collider.bounds.size, forward));
+                float d = hit.distance + 0.05f + thickness * 0.5f;
+                if (d < best) best = d;
+            }
+            if (best == float.MaxValue) return false;
+            distance = best;
+            return true;
+        }
+
         /// <summary>Knock-back from an obstacle wall: up and back with a backflip that still lands on a face.</summary>
         private void StartBonk()
         {
@@ -567,6 +865,7 @@ namespace ParcelEscape
 
         private void StepHop(float dt)
         {
+            if (_isLaunch) { StepLift(dt); return; }
             float age = Time.time - _hopStart;
             _hopAngle += Vector3.Dot(_body.angularVelocity, _flipAxis) * Mathf.Rad2Deg * dt;
             float missing = _hopTargetAngle - _hopAngle;
@@ -810,22 +1109,37 @@ namespace ParcelEscape
             return false;
         }
 
-        private void OnCollisionEnter(Collision collision)
+        /// <summary>Head-on hit into an obstacle while hopping -> knock-back. Checked on enter AND stay (box resting against it).</summary>
+        private void CheckBonk(Collision collision)
         {
-            Collect(collision);
             if (_bonkEnabled && !_isBonk && (_state == TumbleState.Hop || _state == TumbleState.Flip))
             {
-                bool isObstacle = !_bonkOnlyTrackWalls || collision.collider.GetComponentInParent<TrackWall>() != null;
+                var parcelObstacle = collision.collider.GetComponentInParent<ParcelObstacle>();
+                bool isObstacle = !_bonkOnlyTrackWalls || parcelObstacle != null || collision.collider.GetComponentInParent<TrackWall>() != null;
+                Vector3 centre = _body.worldCenterOfMass;
                 for (int i = 0; isObstacle && i < collision.contactCount; i++)
                 {
-                    Vector3 wallNormal = collision.GetContact(i).normal;
-                    if (Mathf.Abs(Vector3.Dot(wallNormal, _trackUp)) < 0.5f && Vector3.Dot(wallNormal, _surfaceForward) < -0.5f)
+                    ContactPoint contact = collision.GetContact(i);
+                    Vector3 wallNormal = contact.normal;
+                    bool faceHit = Mathf.Abs(Vector3.Dot(wallNormal, _trackUp)) < 0.5f && Vector3.Dot(wallNormal, _surfaceForward) < -0.5f;
+                    // Low obstacles: catching the top edge with the front of the box also counts (no climbing over without a jump).
+                    Vector3 offset = contact.point - centre;
+                    bool edgeHit = parcelObstacle != null && !_isJump
+                                   && Vector3.Dot(offset, _surfaceForward) > 0.2f
+                                   && Vector3.Dot(offset, _trackUp) < 0.15f;
+                    if (faceHit || edgeHit)
                     {
                         _bonkPending = true;
                         break;
                     }
                 }
             }
+        }
+
+        private void OnCollisionEnter(Collision collision)
+        {
+            Collect(collision);
+            CheckBonk(collision);
             float impact = 0f;
             Vector3 normal = Vector3.up;
             for (int i = 0; i < collision.contactCount; i++)
@@ -845,7 +1159,11 @@ namespace ParcelEscape
             }
         }
 
-        private void OnCollisionStay(Collision collision) => Collect(collision);
+        private void OnCollisionStay(Collision collision)
+        {
+            Collect(collision);
+            if (!_bonkPending && _state == TumbleState.Hop && Time.time - _hopStart > 0.02f) CheckBonk(collision);
+        }
 
         private void Collect(Collision collision)
         {

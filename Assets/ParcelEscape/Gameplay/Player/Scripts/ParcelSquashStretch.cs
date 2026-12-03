@@ -27,6 +27,11 @@ namespace ParcelEscape
         [SerializeField, Range(0.05f, 0.6f)] private float _maxSquash = 0.35f;
         [SerializeField, Range(0.05f, 0.6f)] private float _maxStretch = 0.3f;
 
+        [Tooltip("How stretched the box is while a fan carries it up.")]
+        [SerializeField, Range(0f, 0.4f)] private float _liftStretch = 0.15f;
+        [Tooltip("Crouch (squash) on the fan just before the pop.")]
+        [SerializeField, Range(0f, 0.4f)] private float _liftCrouch = 0.25f;
+
         [Header("Bulge (middle swells / pinches)")]
         [SerializeField, Min(0f)] private float _bulge = 0.9f;
 
@@ -153,6 +158,13 @@ namespace ParcelEscape
             }
             lagTarget = Vector3.ProjectOnPlane(lagTarget, _up);
             lagTarget = Vector3.ClampMagnitude(lagTarget, _maxLag);
+            float squashTarget = 0f;
+            if (_controller && _controller.IsLaunching)
+            {
+                if (_controller.LiftAnticipating) squashTarget = _liftCrouch;                 // crouch on the fan
+                else squashTarget = -_liftStretch * _controller.LiftSpeed01                  // stretched by speed: pop / drop, relaxed at the apex
+                     + Mathf.Sin(Time.time * 13f) * 0.025f * (1f - _controller.LiftProgress); // light jelly
+            }
             float yawTarget = 0f, rollTarget = 0f;
             if (_body && _controller && _controller.State == ParcelTumbleController.TumbleState.Hop)
             {
@@ -170,7 +182,7 @@ namespace ParcelEscape
                 _yaw += _yawVelocity * h;
                 _rollVelocity += (_leanStiffness * (rollTarget - _roll) - _leanDamping * _rollVelocity) * h;
                 _roll += _rollVelocity * h;
-                _squashVelocity += (-_squashStiffness * _squash - _squashDamping * _squashVelocity) * h;
+                _squashVelocity += (-_squashStiffness * (_squash - squashTarget) - _squashDamping * _squashVelocity) * h;
                 _squash += _squashVelocity * h;
                 _lagVelocity += (_lagStiffness * (lagTarget - _lag) - _lagDamping * _lagVelocity) * h;
                 _lag += _lagVelocity * h;

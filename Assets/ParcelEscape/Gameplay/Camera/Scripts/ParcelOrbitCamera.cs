@@ -151,7 +151,7 @@ namespace ParcelEscape
 
             // Height: hold the resting height during hops, follow freely when falling / on slopes.
             var tumble = _target as ParcelTumbleController;
-            if (!_ignoreHops || tumble == null || tumble.State == ParcelTumbleController.TumbleState.Rest || tumble.State == ParcelTumbleController.TumbleState.Air)
+            if (!_ignoreHops || tumble == null || tumble.State == ParcelTumbleController.TumbleState.Rest || tumble.State == ParcelTumbleController.TumbleState.Air || tumble.IsLaunching)
                 _restY = position.y;
             else
                 _restY = Mathf.Min(_restY, position.y); // never above the box, catches drops at once

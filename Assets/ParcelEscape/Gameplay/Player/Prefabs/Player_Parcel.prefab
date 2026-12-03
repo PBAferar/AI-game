@@ -128,6 +128,7 @@ MonoBehaviour:
   m_EditorClassIdentifier: Assembly-CSharp::ParcelEscape.ParcelTumbleController
   _track: {fileID: 0}
   _fallbackForward: {x: 0, y: 0, z: 1}
+  _autoSwitchTracks: 1
   _autoForward: 1
   _flipDuration: 0.18
   _restTime: 0.03
@@ -138,6 +139,14 @@ MonoBehaviour:
   _hopHeight: 0.45
   _facesPerPush: 2
   _hopSpinGrip: 0.5
+  _jumpHeight: 1.5
+  _jumpLength: 4
+  _jumpFaces: 4
+  _jumpBuffer: 0.9
+  _jumpTakeoffGrace: 0.1
+  _jumpAssist: 1
+  _jumpAssistRange: 7
+  _jumpAssistMaxLength: 7
   _bonkEnabled: 1
   _bonkHeight: 0.6
   _bonkFaces: 2
@@ -166,6 +175,14 @@ MonoBehaviour:
   _holdToRepeat: 1
   _holdDelay: 0.3
   _drawDebug: 1
+  _liftAnticipation: 0.18
+  _liftHang: 0.55
+  _liftCurlBack: 0.6
+  _liftArcExtra: 0.3
+  _liftFlip: 90
+  _liftTwirl: 180
+  _liftWobble: 10
+  _liftSway: 0.3
 --- !u!114 &5287993306919079326
 MonoBehaviour:
   m_ObjectHideFlags: 0
@@ -186,6 +203,8 @@ MonoBehaviour:
   _squashDamping: 9
   _maxSquash: 0.35
   _maxStretch: 0.3
+  _liftStretch: 0.15
+  _liftCrouch: 0.25
   _bulge: 0.9
   _lagFromSpin: 0.035
   _lagFromSideSpeed: 0.03
