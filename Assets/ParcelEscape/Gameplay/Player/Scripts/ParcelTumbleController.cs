@@ -13,7 +13,7 @@ namespace ParcelEscape
     [RequireComponent(typeof(Rigidbody), typeof(BoxCollider))]
     public sealed class ParcelTumbleController : MonoBehaviour, IParcelHeading
     {
-        public enum TumbleState { Rest, Flip, Hop, Air }
+        public enum TumbleState { Rest, Flip, Hop, Air, Slide }
 
         [Header("Track")]
         [SerializeField] private TrackPath _track;
@@ -60,6 +60,27 @@ namespace ParcelEscape
         [Tooltip("Longest assisted jump, in box lengths.")]
         [SerializeField, Min(1f)] private float _jumpAssistMaxLength = 7f;
 
+        [Header("Slide (swipe down / S / Down)")]
+        [Tooltip("Speed the slide starts with, m/s (a faster run-up keeps its own speed).")]
+        [SerializeField, Min(0.5f)] private float _slideStartSpeed = 8f;
+        [Tooltip("Extra speed the slide gains right after the press (a 'whoosh' to shoot under obstacles), m/s.")]
+        [SerializeField, Min(0f)] private float _slideBoost = 2.5f;
+        [Tooltip("How long the slide speeds up, seconds.")]
+        [SerializeField, Min(0.01f)] private float _slideBoostTime = 0.2f;
+        [Tooltip("How long it holds the top speed before slowing down, seconds.")]
+        [SerializeField, Min(0f)] private float _slideHoldTime = 0.25f;
+        [Tooltip("How fast the slide slows down after the hold, m/s per second.")]
+        [SerializeField, Min(0f)] private float _slideFriction = 9f;
+        [Tooltip("Below this speed the box pops back up (never while something is overhead).")]
+        [SerializeField, Min(0.1f)] private float _slideMinSpeed = 2.5f;
+        [Tooltip("Collider height while pressed flat, fraction of the box (0.5 = half).")]
+        [SerializeField, Range(0.3f, 0.95f)] private float _slidePressHeight = 0.72f;
+        [Tooltip("A swipe down is kept this long (e.g. made mid-hop) and fires as soon as possible.")]
+        [SerializeField, Min(0f)] private float _slideBuffer = 0.5f;
+        [Tooltip("Swipe down in the air slams the box to the floor at this speed, m/s, then it slides.")]
+        [SerializeField, Min(1f)] private float _slamSpeed = 14f;
+        [SerializeField, Min(1f)] private float _slamAcceleration = 140f;
+
         [Header("Bonk (hit an obstacle wall)")]
         [Tooltip("Hitting an obstacle wall knocks the box back with a cartoon backflip.")]
         [SerializeField] private bool _bonkEnabled = true;
@@ -97,6 +118,8 @@ namespace ParcelEscape
         [SerializeField, Range(0f, 1f)] private float _restSlideDamping = 0.3f;
         [Tooltip("If the box can't lie down on a face this long (edge landing, leaning on a wall), it snaps onto the nearest face.")]
         [SerializeField, Min(0.1f)] private float _stuckTime = 0.35f;
+        [Tooltip("Lying flat but turned sideways: straighten the heading this fast, degrees per second.")]
+        [SerializeField, Min(30f)] private float _headingFixSpeed = 720f;
 
         [Header("Air")]
         [SerializeField, Min(1f)] private float _fallGravityMultiplier = 1.8f;
@@ -149,6 +172,14 @@ namespace ParcelEscape
         public bool LiftAnticipating => IsLaunching && Time.time - _hopStart < _liftAnticipation;
         public TrackPath CurrentTrack => _track;
         public event Action Launched;
+        public event Action SlideStarted;
+        public event Action SlideEnded;
+        public bool IsSliding => _state == TumbleState.Slide;
+        public bool IsSlamming => _slamming;
+        /// <summary>Slide speed relative to the start speed (1 = fresh slide, more = boosted).</summary>
+        public float SlideSpeed01 => IsSliding ? _slideSpeed / Mathf.Max(0.1f, _slideStartSpeed) : 0f;
+        /// <summary>How flat the box is pressed while sliding (visual target for the deformer).</summary>
+        public float SlidePress => 1f - _slidePressHeight;
 
         private Rigidbody _body;
         private BoxCollider _box;
@@ -202,6 +233,16 @@ namespace ParcelEscape
         private float _jumpRequestTime = -10f;
         private bool _bonkPending;
         private float _lastImpactTime = -1f;
+        private float _slideRequestTime = -10f;
+        private float _slideSpeed;
+        private float _slideAir;
+        private bool _slamming;
+        private float _slamStart;
+        private bool _pressed;
+        private float _slideStart, _slidePeak;
+        private PhysicsMaterial _slideMaterial, _savedMaterial;
+        private RigidbodyConstraints _savedConstraints;
+        private Vector3 _boxSize, _boxCenter;
 
         private int _pendingSide;
         private float _pendingTime;
@@ -224,6 +265,9 @@ namespace ParcelEscape
             _body.interpolation = RigidbodyInterpolation.Interpolate;
             _body.collisionDetectionMode = CollisionDetectionMode.ContinuousDynamic;
             _body.maxAngularVelocity = 25f;
+            _boxSize = _box.size;
+            _boxCenter = _box.center;
+            _body.centerOfMass = _body.centerOfMass; // lock it: the collider changes size while pressed flat
             _spawnPosition = _body.position;
             _spawnRotation = _body.rotation;
             Vector3 flat = Vector3.ProjectOnPlane(_fallbackForward, Vector3.up);
@@ -265,6 +309,7 @@ namespace ParcelEscape
                 if (heldLongEnough && (keys.aKey.isPressed || keys.leftArrowKey.isPressed)) keyHold = -1;
                 else if (heldLongEnough && (keys.dKey.isPressed || keys.rightArrowKey.isPressed)) keyHold = 1;
                 if (keys.wKey.wasPressedThisFrame || keys.upArrowKey.wasPressedThisFrame) RequestJump(); // Space = pause (review camera)
+                if (keys.sKey.wasPressedThisFrame || keys.downArrowKey.wasPressedThisFrame) RequestSlide();
             }
 
             int pointerHold = _pointerDown && !_pointerMoved && Time.unscaledTime - _pointerStartTime > Mathf.Max(_tapMaxTime, _holdDelay) ? _pointerSide : 0;
@@ -299,6 +344,7 @@ namespace ParcelEscape
             {
                 if (Mathf.Abs(delta.x) > Mathf.Abs(delta.y)) QueueSide(delta.x > 0f ? 1 : -1); // swipe left/right
                 else if (delta.y > 0f) RequestJump();                                 // swipe up
+                else RequestSlide();                                                  // swipe down
             }
             else if (quick)
             {
@@ -330,9 +376,22 @@ namespace ParcelEscape
             if (_grounded) _airTimer = 0f;
             else _airTimer += dt;
 
-            if (_bonkPending) { _bonkPending = false; StartBonk(); }
-            if (JumpPending && _state == TumbleState.Hop && !_isBonk && !_isJump && Time.time - _hopStart <= _jumpTakeoffGrace)
-                DoJump(); // just took off: upgrade this hop into the jump
+            if (_bonkPending)
+            {
+                _bonkPending = false;
+                if (_state == TumbleState.Slide) EndSlide(false);
+                _slamming = false;
+                StartBonk();
+            }
+            if (SlidePending && !_slamming && _state != TumbleState.Slide)
+            {
+                if (_state == TumbleState.Rest && _grounded) StartSlide(0f);
+                else if ((_state == TumbleState.Hop && !_isLaunch && !_isBonk) || _state == TumbleState.Air) { _slamming = true; _slamStart = Time.time; }
+            }
+            if (JumpPending && _state == TumbleState.Hop && !_slamming && !_isBonk && !_isJump && Time.time - _hopStart <= _jumpTakeoffGrace)
+                DoJump(_hopAngle); // just took off: upgrade this hop into the jump (keeping the part of the turn already done)
+
+            if (_pressed && _state != TumbleState.Slide) PressCollider(false, _trackUp); // never stay flat/frictionless/frozen outside a slide
 
             switch (_state)
             {
@@ -340,6 +399,7 @@ namespace ParcelEscape
                 case TumbleState.Rest: StepRest(dt); break;
                 case TumbleState.Hop: StepHop(dt); break;
                 case TumbleState.Air: StepAir(dt); break;
+                case TumbleState.Slide: StepSlide(dt); break;
             }
 
             if (_touchingWall) ApplyWall();
@@ -426,6 +486,19 @@ namespace ParcelEscape
             if (!_grounded) return;
 
             float angle = Settle(_groundNormal);
+            if (angle > _settledAngle)
+            {
+                // Flat on a face, only the heading is off (e.g. after a jump with a lane change): floor friction would hold
+                // the turn and the box would 'stick' until the stuck-snap. Turn it straight quickly instead and go on.
+                NearestAxis(_body.rotation, _groundNormal, -1, out _);
+                float faceTilt = Vector3.Angle(NearestAxis(_body.rotation, _groundNormal, -1, out _), _groundNormal);
+                if (faceTilt <= _settledAngle)
+                {
+                    _body.angularVelocity = Vector3.zero;
+                    _body.MoveRotation(Quaternion.RotateTowards(_body.rotation, NearestFaceRotation(_groundNormal), _headingFixSpeed * dt));
+                    angle = faceTilt;
+                }
+            }
             if (angle > _settledAngle)
             {
                 _unsettledTimer += dt;
@@ -635,6 +708,9 @@ namespace ParcelEscape
         /// </summary>
         public void Launch(Vector3 landingPoint, float apexAboveLanding, int faces, float duration = 2.2f, Vector3? liftAnchor = null)
         {
+            if (_state == TumbleState.Slide || _pressed) EndSlide(false); // fan grabbed a sliding box: back to the normal box first
+            _slamming = false;
+            _slideRequestTime = -10f;
             Vector3 up = Vector3.up;
             Vector3 forward = Vector3.ProjectOnPlane(_surfaceForward, up).normalized;
             float halfHeight = ExtentAlong(up);
@@ -809,7 +885,7 @@ namespace ParcelEscape
         }
 
         /// <summary>Big hop: clears low barriers and gaps, reaches window glass. Lane steering still works in the air.</summary>
-        private void DoJump()
+        private void DoJump(float alreadyTurned = 0f)
         {
             _jumpRequestTime = -10f;
             Vector3 up = _grounded ? _groundNormal : _trackUp;
@@ -827,7 +903,7 @@ namespace ParcelEscape
                 distance = Mathf.Max(toObstacle / apexShare, toObstacle + boxLength + 0.8f);
                 distance = Mathf.Min(distance, boxLength * _jumpAssistMaxLength);
             }
-            StartHop(forward, up, _jumpHeight, _jumpFaces, distance, 0f, false);
+            StartHop(forward, up, _jumpHeight, _jumpFaces, distance, -alreadyTurned, false); // ends square on a face
             _isJump = true;
             Jumped?.Invoke();
         }
@@ -844,13 +920,178 @@ namespace ParcelEscape
             {
                 if (hit.rigidbody == _body || hit.distance <= 0f) continue;
                 var obstacle = hit.collider.GetComponentInParent<ParcelObstacle>();
-                if (!obstacle || obstacle.Kind == ParcelObstacleKind.Wall) continue;
+                if (!obstacle || obstacle.Kind == ParcelObstacleKind.Wall || obstacle.Kind == ParcelObstacleKind.Overhead) continue;
                 float thickness = Mathf.Abs(Vector3.Dot(hit.collider.bounds.size, forward));
                 float d = hit.distance + 0.05f + thickness * 0.5f;
                 if (d < best) best = d;
             }
             if (best == float.MaxValue) return false;
             distance = best;
+            return true;
+        }
+
+        // ---------------------------------------------------------------- slide
+
+        private bool SlidePending => Time.time - _slideRequestTime <= _slideBuffer
+                                     || (_isBonk && _state == TumbleState.Hop && _slideRequestTime >= _hopStart);
+
+        private void RequestSlide() => _slideRequestTime = Time.time;
+
+        /// <summary>For boosters / pads: start sliding (or speed up the current slide) with at least this speed.</summary>
+        public void SlideBoost(float speed)
+        {
+            if (_state == TumbleState.Slide) { _slideSpeed = Mathf.Max(_slideSpeed, speed); return; }
+            if (_grounded && !_isLaunch) StartSlide(speed);
+        }
+
+        /// <summary>Press flat onto the floor and slide forward. Keeps the run-up speed if it is faster.</summary>
+        private void StartSlide(float entrySpeed)
+        {
+            Vector3 up = _grounded ? _groundNormal : _trackUp;
+            Vector3 forward = Vector3.ProjectOnPlane(_surfaceForward, up).normalized;
+            float along = Vector3.Dot(_body.linearVelocity, forward);
+            _slideRequestTime = -10f;
+            _slamming = false;
+            _isBonk = _isJump = _isLaunch = false;
+            _body.angularVelocity = Vector3.zero;
+            _body.rotation = NearestFaceRotation(up);
+            PressCollider(true, up);
+            _slideSpeed = Mathf.Max(_slideStartSpeed, along, entrySpeed);
+            _slidePeak = _slideSpeed + _slideBoost;
+            _slideStart = Time.time;
+            _slideAir = 0f;
+            if (Physics.Raycast(_body.position + up * 0.3f, -up, out RaycastHit floorHit, 2f, ~0, QueryTriggerInteraction.Ignore) && floorHit.rigidbody != _body)
+            {
+                Vector3 v0 = _body.linearVelocity;
+                _body.position = floorHit.point + up * (FullExtentAlong(up) + 0.005f); // sit flat on the floor: no depenetration pop after the snap
+                _body.linearVelocity = v0 - up * Mathf.Max(0f, Vector3.Dot(v0, up));
+            }
+            _state = TumbleState.Slide;
+            SlideStarted?.Invoke();
+        }
+
+        private void EndSlide(bool popUp)
+        {
+            PressCollider(false, _grounded ? _groundNormal : _trackUp);
+            if (popUp) SlideEnded?.Invoke();
+        }
+
+        private void StepSlide(float dt)
+        {
+            Vector3 up = _grounded ? _groundNormal : _trackUp;
+            if (_grounded) _slideAir = 0f;
+            else
+            {
+                _slideAir += dt;
+                if (_slideAir > _airDelay * 2f) { EndSlide(false); _state = TumbleState.Air; return; } // slid off an edge
+            }
+            Vector3 forward = Vector3.ProjectOnPlane(_surfaceForward, up).normalized;
+            Vector3 right = Vector3.Cross(up, forward).normalized;
+            bool covered = !CanStandUp();
+
+            float age = Time.time - _slideStart;
+            if (age < _slideBoostTime) _slideSpeed = Mathf.MoveTowards(_slideSpeed, _slidePeak, _slideBoost / _slideBoostTime * dt); // whoosh
+            else if (age > _slideBoostTime + _slideHoldTime) _slideSpeed = Mathf.MoveTowards(_slideSpeed, 0f, _slideFriction * dt);
+            if (covered) _slideSpeed = Mathf.Max(_slideSpeed, _slideMinSpeed); // never get stuck under a beam
+
+            if (!covered && JumpPending) { EndSlide(true); DoJump(); return; }
+            if (!covered && _slideSpeed <= _slideMinSpeed)
+            {
+                EndSlide(true);
+                _state = TumbleState.Rest;
+                _restTimer = _restTime; // straight into the next hop: keep the rhythm
+                return;
+            }
+
+            Vector3 v = _body.linearVelocity;
+            float lateral = Vector3.Dot(v, right);
+            if (UsesLanes)
+            {
+                float error = TargetLateral - _lateral;
+                float wanted = Mathf.Sign(error) * Mathf.Min(_maxLateralSpeed, Mathf.Sqrt(2f * _lateralAcceleration * Mathf.Abs(error)));
+                lateral = Mathf.MoveTowards(lateral, wanted, _lateralAcceleration * dt);
+                if (Mathf.Abs(error) <= Mathf.Abs(lateral) * dt) lateral = error / dt * 0.5f;
+                if (Mathf.Abs(error) < 0.02f) lateral = 0f;
+            }
+            float vertical = Mathf.Min(0f, Vector3.Dot(v, up)); // never upward: no hops while sliding
+            if (Physics.Raycast(_body.position, -up, out RaycastHit hit, 1.5f, ~0, QueryTriggerInteraction.Ignore) && hit.rigidbody != _body)
+            {
+                float gap = hit.distance - FullExtentAlong(up);
+                if (gap > 0.003f && gap < 0.5f) vertical = Mathf.Min(vertical, -gap / dt * 0.7f); // glue to the floor (seams, small dips)
+                _slideAir = 0f;
+            }
+            _body.linearVelocity = forward * _slideSpeed + right * lateral + up * vertical;
+            _body.angularVelocity = Vector3.zero; // rotation frozen while sliding
+        }
+
+        /// <summary>Swipe down in the air: drop hard onto the floor, squaring up on the way, then slide.</summary>
+        private void StepSlam(float dt)
+        {
+            Vector3 up = _trackUp;
+            Vector3 v = _body.linearVelocity;
+            float vu = Vector3.Dot(v, up);
+            _body.linearVelocity = v + up * (Mathf.MoveTowards(vu, -_slamSpeed, _slamAcceleration * dt) - vu);
+            Quaternion square = NearestFaceRotation(up);
+            Quaternion fix = square * Quaternion.Inverse(_body.rotation);
+            fix.ToAngleAxis(out float angle, out Vector3 axis);
+            if (angle > 180f) angle -= 360f;
+            _body.angularVelocity = float.IsNaN(axis.x) || Mathf.Abs(angle) < 0.5f ? Vector3.zero : axis.normalized * (angle * Mathf.Deg2Rad * 18f);
+            if (_grounded && Time.time - _slamStart > 0.02f)
+            {
+                _lastImpactTime = Time.time;
+                Impact?.Invoke(Mathf.Max(2f, -vu), up); // the splat
+                StartSlide(0f);
+            }
+            else if (Time.time - _slamStart > 1.5f) { _slamming = false; _state = TumbleState.Air; }
+        }
+
+        /// <summary>Resize the collider: flat while sliding (bottom stays on the floor), full otherwise.</summary>
+        private void PressCollider(bool press, Vector3 up)
+        {
+            if (!press)
+            {
+                _box.size = _boxSize; _box.center = _boxCenter;
+                if (_pressed) { _box.sharedMaterial = _savedMaterial; _body.constraints = _savedConstraints; }
+                _pressed = false;
+                return;
+            }
+            if (!_pressed)
+            {
+                _savedMaterial = _box.sharedMaterial;
+                _savedConstraints = _body.constraints;
+                if (!_slideMaterial) _slideMaterial = new PhysicsMaterial("Parcel_Slide") { dynamicFriction = 0f, staticFriction = 0f, bounciness = 0f, frictionCombine = PhysicsMaterialCombine.Minimum, bounceCombine = PhysicsMaterialCombine.Minimum };
+                _box.sharedMaterial = _slideMaterial; // glide: contact friction would brake and tip the box
+                _body.constraints = _savedConstraints | RigidbodyConstraints.FreezeRotation;
+            }
+            Vector3 localUp = Quaternion.Inverse(_body.rotation) * up;
+            int axis = Mathf.Abs(localUp.x) > Mathf.Abs(localUp.y) ? (Mathf.Abs(localUp.x) > Mathf.Abs(localUp.z) ? 0 : 2) : (Mathf.Abs(localUp.y) > Mathf.Abs(localUp.z) ? 1 : 2);
+            float sign = Mathf.Sign(localUp[axis]);
+            Vector3 size = _boxSize, centre = _boxCenter;
+            float full = size[axis], h = full * _slidePressHeight;
+            size[axis] = h;
+            centre[axis] -= sign * (full - h) * 0.5f;
+            _box.size = size;
+            _box.center = centre;
+            _pressed = true;
+        }
+
+        /// <summary>Half-extent of the FULL (unpressed) box along a direction — centre to the floor face.</summary>
+        private float FullExtentAlong(Vector3 direction)
+        {
+            Vector3 half = Vector3.Scale(_boxSize, transform.lossyScale) * 0.5f;
+            Quaternion q = _body.rotation;
+            return Mathf.Abs(Vector3.Dot(q * Vector3.right, direction)) * half.x
+                 + Mathf.Abs(Vector3.Dot(q * Vector3.up, direction)) * half.y
+                 + Mathf.Abs(Vector3.Dot(q * Vector3.forward, direction)) * half.z;
+        }
+
+        /// <summary>Is there room to stand up to full height (nothing overhead)?</summary>
+        private bool CanStandUp()
+        {
+            Vector3 half = Vector3.Scale(_boxSize, transform.lossyScale) * 0.5f * 0.94f;
+            Vector3 centre = _body.position + _body.rotation * Vector3.Scale(_boxCenter, transform.lossyScale) + (_grounded ? _groundNormal : _trackUp) * 0.03f;
+            foreach (Collider c in Physics.OverlapBox(centre, half, _body.rotation, ~0, QueryTriggerInteraction.Ignore))
+                if (c.attachedRigidbody != _body) return false;
             return true;
         }
 
@@ -865,6 +1106,7 @@ namespace ParcelEscape
 
         private void StepHop(float dt)
         {
+            if (_slamming) { StepSlam(dt); return; }
             if (_isLaunch) { StepLift(dt); return; }
             float age = Time.time - _hopStart;
             _hopAngle += Vector3.Dot(_body.angularVelocity, _flipAxis) * Mathf.Rad2Deg * dt;
@@ -942,6 +1184,7 @@ namespace ParcelEscape
 
         private void StepAir(float dt)
         {
+            if (_slamming) { StepSlam(dt); return; }
             if (_body.linearVelocity.y < 0f)
                 _body.AddForce(Physics.gravity * (_fallGravityMultiplier - 1f), ForceMode.Acceleration);
             _body.angularVelocity *= 1f / (1f + _airSpinDamping * dt);
@@ -973,6 +1216,9 @@ namespace ParcelEscape
 
         public void Respawn()
         {
+            if (_pressed) PressCollider(false, Vector3.up);
+            _slamming = false;
+            _slideRequestTime = -10f;
             _body.linearVelocity = Vector3.zero;
             _body.angularVelocity = Vector3.zero;
             _body.position = _spawnPosition;
@@ -1112,7 +1358,7 @@ namespace ParcelEscape
         /// <summary>Head-on hit into an obstacle while hopping -> knock-back. Checked on enter AND stay (box resting against it).</summary>
         private void CheckBonk(Collision collision)
         {
-            if (_bonkEnabled && !_isBonk && (_state == TumbleState.Hop || _state == TumbleState.Flip))
+            if (_bonkEnabled && !_isBonk && (_state == TumbleState.Hop || _state == TumbleState.Flip || _state == TumbleState.Slide))
             {
                 var parcelObstacle = collision.collider.GetComponentInParent<ParcelObstacle>();
                 bool isObstacle = !_bonkOnlyTrackWalls || parcelObstacle != null || collision.collider.GetComponentInParent<TrackWall>() != null;
@@ -1127,7 +1373,8 @@ namespace ParcelEscape
                     bool edgeHit = parcelObstacle != null && !_isJump
                                    && Vector3.Dot(offset, _surfaceForward) > 0.2f
                                    && Vector3.Dot(offset, _trackUp) < 0.15f;
-                    if (faceHit || edgeHit)
+                    bool overheadHit = parcelObstacle != null && parcelObstacle.Kind == ParcelObstacleKind.Overhead; // beam: only sliding gets under
+                    if (faceHit || edgeHit || overheadHit)
                     {
                         _bonkPending = true;
                         break;
@@ -1152,7 +1399,7 @@ namespace ParcelEscape
                 }
             }
             // Landings driven by the controller report their own impact; here only 'free' hits (falls, bumps).
-            if (impact > 0.2f && Time.time - _lastImpactTime > 0.12f && _state != TumbleState.Hop && _state != TumbleState.Flip)
+            if (impact > 0.2f && Time.time - _lastImpactTime > 0.12f && _state != TumbleState.Hop && _state != TumbleState.Flip && _state != TumbleState.Slide)
             {
                 _lastImpactTime = Time.time;
                 Impact?.Invoke(impact, normal);
@@ -1162,7 +1409,7 @@ namespace ParcelEscape
         private void OnCollisionStay(Collision collision)
         {
             Collect(collision);
-            if (!_bonkPending && _state == TumbleState.Hop && Time.time - _hopStart > 0.02f) CheckBonk(collision);
+            if (!_bonkPending && (_state == TumbleState.Slide || (_state == TumbleState.Hop && Time.time - _hopStart > 0.02f))) CheckBonk(collision);
         }
 
         private void Collect(Collision collision)

@@ -32,8 +32,36 @@ namespace ParcelEscape
         [Tooltip("Crouch (squash) on the fan just before the pop.")]
         [SerializeField, Range(0f, 0.4f)] private float _liftCrouch = 0.25f;
 
+        [Header("Slide (pressed flat)")]
+        [Tooltip("Extra squash on top of the controller's press while sliding (+ flatter).")]
+        [SerializeField, Range(-0.2f, 0.2f)] private float _slideExtraPress = 0f;
+        [Tooltip("Splat when the box presses down to slide.")]
+        [SerializeField, Min(0f)] private float _slidePressKick = 2f;
+        [Tooltip("Stretch pop when it stands back up.")]
+        [SerializeField, Min(0f)] private float _slideReleaseKick = 4.5f;
+        [Tooltip("Top trails back with slide speed, metres per 1 m/s.")]
+        [SerializeField, Min(0f)] private float _slideLagPerSpeed = 0.035f;
+        [Tooltip("Friction jitter while sliding.")]
+        [SerializeField, Min(0f)] private float _slideJitter = 0.018f;
+
         [Header("Bulge (middle swells / pinches)")]
         [SerializeField, Min(0f)] private float _bulge = 0.9f;
+        [Tooltip("SLIDE ONLY. Where the mass goes when pressed: 0 = middle swells (barrel), 1 = spreads at the base. Normal tumbles always use the barrel.")]
+        [SerializeField, Range(0f, 1f)] private float _squashToBase = 1f;
+        [Tooltip("Top narrows when squashed (trapezoid), per unit of squash.")]
+        [SerializeField, Min(0f)] private float _squashTaper = 0.4f;
+        [Tooltip("Sides pulled in when squashed (concave 'skirt' look), per unit of squash.")]
+        [SerializeField, Min(0f)] private float _squashPinch = 0.35f;
+        [Tooltip("Height of the deepest point of the inward curve (0 floor .. 1 top).")]
+        [SerializeField, Range(0.2f, 0.9f)] private float _pinchHeight = 0.62f;
+        [Tooltip("How wide/soft the inward curve is (fraction of the height).")]
+        [SerializeField, Range(0.08f, 0.6f)] private float _pinchSoftness = 0.25f;
+
+        [Header("Mesh deformation")]
+        [Tooltip("Deform the mesh vertices directly (smooth curves at any height). Off = old 3x3x3 lattice bones.")]
+        [SerializeField] private bool _vertexDeform = false;
+        [Tooltip("How much wider the base gets (relative to Bulge).")]
+        [SerializeField, Min(0f)] private float _baseSpread = 0.7f;
 
         [Header("Slinky lag (top trails the rotation)")]
         [SerializeField, Min(0f)] private float _lagFromSpin = 0.035f;
@@ -62,6 +90,12 @@ namespace ParcelEscape
         private Rigidbody _body;
         private float _squash;          // + squashed, - stretched
         private float _squashVelocity;
+        private float _squashCap;
+        private float _slideShape;      // 0 = classic squash, 1 = slide 'skirt' shape
+        private Mesh _deformMesh;
+        private Transform _deformTransform;
+        private Vector3[] _restVertices, _workVertices;
+        private SkinnedMeshRenderer _skin;
         private Vector3 _lag;           // world offset of the top, perpendicular to up
         private Vector3 _lagVelocity;
         private Vector3 _up = Vector3.up;
@@ -75,6 +109,7 @@ namespace ParcelEscape
             if (!_controller) _controller = GetComponent<ParcelTumbleController>();
             _body = GetComponent<Rigidbody>();
             CollectBones();
+            if (_vertexDeform && Application.isPlaying) SetupVertexMesh();
         }
 
         private void OnEnable()
@@ -82,6 +117,8 @@ namespace ParcelEscape
             if (!_controller) return;
             _controller.Impact += OnImpact;
             _controller.FlipStarted += OnFlipStarted;
+            _controller.SlideStarted += OnSlideStarted;
+            _controller.SlideEnded += OnSlideEnded;
         }
 
         private void OnDisable()
@@ -90,6 +127,8 @@ namespace ParcelEscape
             {
                 _controller.Impact -= OnImpact;
                 _controller.FlipStarted -= OnFlipStarted;
+                _controller.SlideStarted -= OnSlideStarted;
+                _controller.SlideEnded -= OnSlideEnded;
             }
             RestorePose();
         }
@@ -134,8 +173,12 @@ namespace ParcelEscape
             _squashVelocity -= _pushStretch;
         }
 
+        private void OnSlideStarted() { _squashVelocity += _slidePressKick; _slideShape = 1f; }
+        private void OnSlideEnded() => _squashVelocity -= _slideReleaseKick;
+
         private void LateUpdate()
         {
+            if (_bones.Count == 0 && _latticeRoot) CollectBones(); // e.g. after a script reload in play mode
             if (_bones.Count == 0) return;
             float dt = Time.deltaTime;
             if (dt <= 0f) return;
@@ -156,6 +199,13 @@ namespace ParcelEscape
                 Vector3 sideways = v - fwd * Vector3.Dot(v, fwd);
                 lagTarget += -sideways * _lagFromSideSpeed;
             }
+            bool sliding = _controller && _controller.IsSliding;
+            _slideShape = sliding ? 1f : Mathf.MoveTowards(_slideShape, 0f, dt * 4f); // fades out while it pops back up
+            if (sliding && _body)
+            {
+                Vector3 fwd = Vector3.ProjectOnPlane(_controller.Forward, _up).normalized;
+                lagTarget += -fwd * (Vector3.Dot(_body.linearVelocity, fwd) * _slideLagPerSpeed); // jelly top trails the slide
+            }
             lagTarget = Vector3.ProjectOnPlane(lagTarget, _up);
             lagTarget = Vector3.ClampMagnitude(lagTarget, _maxLag);
             float squashTarget = 0f;
@@ -165,8 +215,11 @@ namespace ParcelEscape
                 else squashTarget = -_liftStretch * _controller.LiftSpeed01                  // stretched by speed: pop / drop, relaxed at the apex
                      + Mathf.Sin(Time.time * 13f) * 0.025f * (1f - _controller.LiftProgress); // light jelly
             }
+            if (sliding)
+                squashTarget = _controller.SlidePress + _slideExtraPress
+                             + Mathf.Sin(Time.time * 41f) * _slideJitter * Mathf.Clamp01(_controller.SlideSpeed01); // rubbing on the floor
             float yawTarget = 0f, rollTarget = 0f;
-            if (_body && _controller && _controller.State == ParcelTumbleController.TumbleState.Hop)
+            if (_body && _controller && (_controller.State == ParcelTumbleController.TumbleState.Hop || sliding))
             {
                 Vector3 fwd = Vector3.ProjectOnPlane(_controller.Forward, _up).normalized;
                 Vector3 v = Vector3.ProjectOnPlane(_body.linearVelocity, _up);
@@ -187,7 +240,8 @@ namespace ParcelEscape
                 _lagVelocity += (_lagStiffness * (lagTarget - _lag) - _lagDamping * _lagVelocity) * h;
                 _lag += _lagVelocity * h;
             }
-            _squash = Mathf.Clamp(_squash, -_maxStretch, _maxSquash);
+            _squashCap = sliding ? Mathf.Max(_maxSquash, squashTarget + 0.12f) : Mathf.MoveTowards(_squashCap, _maxSquash, dt * 1.5f);
+            _squash = Mathf.Clamp(_squash, -_maxStretch, Mathf.Max(_maxSquash, _squashCap));
             _lag = Vector3.ClampMagnitude(Vector3.ProjectOnPlane(_lag, _up), _maxLag);
 
             ApplyLean();
@@ -207,6 +261,10 @@ namespace ParcelEscape
 
         private void Apply()
         {
+            // Normal movement = the original lattice bones (the feel Taras tuned). Vertex deformation only while the slide shape is on.
+            bool vertexMode = _deformMesh && _slideShape > 0f;
+            SetVertexMode(vertexMode);
+            if (vertexMode) { ApplyVertices(); return; }
             Vector3 centre = _latticeRoot.position;
             float half = 0f;
             for (int i = 0; i < _bones.Count; i++)
@@ -224,14 +282,103 @@ namespace ParcelEscape
                 Vector3 side = d - _up * along;
                 float h01 = Mathf.Clamp01(along / (2f * half));    // 0 floor .. 1 top
                 float middle = 4f * h01 * (1f - h01);              // 0 at floor/top, 1 in the middle
-                float sideScale = scaleSide * (1f + _bulge * _squash * middle);
+                float sideScale;
+                if (_squash > 0f)
+                {
+                    // Squash: mass settles down onto the floor — wide base, narrower top.
+                    float baseWeight = (1f - h01) * (1f - h01);                    // flares out at the floor like a skirt
+                    float toBase = _squashToBase * _slideShape;
+                    float profile = Mathf.Lerp(middle, baseWeight * _baseSpread, toBase);
+                    sideScale = scaleSide * (1f + _bulge * _squash * profile)
+                              * (1f - _squashTaper * _squash * h01 * toBase)
+                              * (1f - _squashPinch * _squash * middle * toBase);   // waist pulled in: concave sides
+                }
+                else sideScale = scaleSide * (1f + _bulge * _squash * middle); // stretch: waist pinches in the middle
                 Vector3 moved = _up * (along * scaleUp) + side * sideScale + _lag * (h01 * h01);
                 _bones[i].position = centre + floor + moved;
             }
         }
 
+        /// <summary>Side scale at height h01 (0 floor .. 1 top) for the current squash.</summary>
+        private float SideScale(float h01, float scaleSide)
+        {
+            float middle = 4f * h01 * (1f - h01);
+            if (_squash <= 0f) return scaleSide * (1f + _bulge * _squash * middle); // stretch: waist pinches in the middle
+            float baseWeight = (1f - h01) * (1f - h01);                               // flares out at the floor like a skirt
+            float toBase = _squashToBase * _slideShape;                               // slide-only shape; normal tumbles keep the classic barrel
+            float profile = Mathf.Lerp(middle, baseWeight * _baseSpread, toBase);
+            float x = (h01 - _pinchHeight) / _pinchSoftness;
+            float pinch = Mathf.Exp(-x * x);                                         // soft inward curve, deepest at _pinchHeight
+            return scaleSide * (1f + _bulge * _squash * profile)
+                             * (1f - _squashTaper * _squash * h01 * toBase)
+                             * (1f - _squashPinch * _squash * pinch * toBase);
+        }
+
+        /// <summary>Replace the skinned mesh with a plain mesh we deform per vertex (same look at rest).</summary>
+        private void SetupVertexMesh()
+        {
+            _skin = GetComponentInChildren<SkinnedMeshRenderer>();
+            if (!_skin) return;
+            for (int i = 0; i < _bones.Count; i++) _bones[i].localPosition = _rest[i];
+            var baked = new Mesh { name = _skin.sharedMesh.name + "_Deformed" };
+            _skin.BakeMesh(baked, true);
+            baked.MarkDynamic();
+            var go = new GameObject(_skin.name + "_Deformed");
+            _deformTransform = go.transform;
+            _deformTransform.SetParent(_skin.transform.parent, false);
+            _deformTransform.localPosition = _skin.transform.localPosition;
+            _deformTransform.localRotation = _skin.transform.localRotation;
+            _deformTransform.localScale = Vector3.one;
+            go.AddComponent<MeshFilter>().sharedMesh = baked;
+            var r = go.AddComponent<MeshRenderer>();
+            r.sharedMaterials = _skin.sharedMaterials;
+            r.shadowCastingMode = _skin.shadowCastingMode;
+            r.receiveShadows = _skin.receiveShadows;
+            r.enabled = false;            // starts hidden: lattice bones drive normal movement
+            _deformMesh = baked;
+            _restVertices = baked.vertices;
+            _workVertices = new Vector3[_restVertices.Length];
+        }
+
+        private bool _vertexActive;
+        private MeshRenderer _deformRenderer;
+
+        private void SetVertexMode(bool on)
+        {
+            if (!_deformMesh || on == _vertexActive) return;
+            _vertexActive = on;
+            if (!_deformRenderer) _deformRenderer = _deformTransform.GetComponent<MeshRenderer>();
+            _deformRenderer.enabled = on;
+            _skin.enabled = !on;
+        }
+
+        private void ApplyVertices()
+        {
+            Vector3 centre = _deformTransform.position;
+            float half = 0f;
+            for (int i = 0; i < _restVertices.Length; i++)
+                half = Mathf.Max(half, Mathf.Abs(Vector3.Dot(_deformTransform.TransformVector(_restVertices[i]), _up)));
+            if (half < 1e-4f) return;
+            Vector3 floor = -_up * half;
+            float scaleUp = 1f - _squash;
+            float scaleSide = 1f / Mathf.Sqrt(Mathf.Max(0.2f, scaleUp));
+            for (int i = 0; i < _restVertices.Length; i++)
+            {
+                Vector3 dd = _deformTransform.TransformVector(_restVertices[i]) - floor;
+                float along = Vector3.Dot(dd, _up);
+                Vector3 side = dd - _up * along;
+                float h01 = Mathf.Clamp01(along / (2f * half));
+                Vector3 moved = _up * (along * scaleUp) + side * SideScale(h01, scaleSide) + _lag * (h01 * h01);
+                _workVertices[i] = _deformTransform.InverseTransformPoint(centre + floor + moved);
+            }
+            _deformMesh.vertices = _workVertices;
+            _deformMesh.RecalculateNormals();
+            _deformMesh.RecalculateBounds();
+        }
+
         private void RestorePose()
         {
+            if (_deformMesh && _restVertices != null) { _deformMesh.vertices = _restVertices; _deformMesh.RecalculateNormals(); }
             for (int i = 0; i < _bones.Count; i++)
                 if (_bones[i]) _bones[i].localPosition = _rest[i];
             _squash = _squashVelocity = 0f;

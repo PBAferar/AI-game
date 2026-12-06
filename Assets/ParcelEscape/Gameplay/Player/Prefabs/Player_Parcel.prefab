@@ -147,6 +147,16 @@ MonoBehaviour:
   _jumpAssist: 1
   _jumpAssistRange: 7
   _jumpAssistMaxLength: 7
+  _slideStartSpeed: 8
+  _slideBoost: 2.5
+  _slideBoostTime: 0.2
+  _slideHoldTime: 0.25
+  _slideFriction: 9
+  _slideMinSpeed: 2.5
+  _slidePressHeight: 0.72
+  _slideBuffer: 0.5
+  _slamSpeed: 14
+  _slamAcceleration: 140
   _bonkEnabled: 1
   _bonkHeight: 0.6
   _bonkFaces: 2
@@ -205,7 +215,19 @@ MonoBehaviour:
   _maxStretch: 0.3
   _liftStretch: 0.15
   _liftCrouch: 0.25
+  _slideExtraPress: 0
+  _slidePressKick: 2
+  _slideReleaseKick: 4.5
+  _slideLagPerSpeed: 0.035
+  _slideJitter: 0.018
   _bulge: 0.9
+  _squashToBase: 1
+  _squashTaper: 0.4
+  _squashPinch: 0.35
+  _pinchHeight: 0.62
+  _pinchSoftness: 0.25
+  _vertexDeform: 0
+  _baseSpread: 0.7
   _lagFromSpin: 0.035
   _lagFromSideSpeed: 0.03
   _lagStiffness: 170
