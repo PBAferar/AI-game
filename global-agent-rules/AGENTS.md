@@ -31,62 +31,51 @@ choice as an assumption and proceed.
 
 ## First Pass
 
-Before changing a project:
+Inspect git status and consult the project script roadmap (by default
+`global-agent-rules/ProjectDocs/scripts_instruction.md`). Choose the depth of review:
 
-1. Read the project-level `AGENTS.md` and the shared rules it references.
-2. Detect the engine, language, packages, project version, run path, and tests.
-3. Read the relevant game-design, architecture, plan, and onboarding documents.
-4. Search existing code, assets, scenes, prefabs, configs, tests, and packages
-   for the requested capability.
-5. Inspect `git status` and preserve unrelated user work.
+- New mechanic or substantial redesign: review the shared workflow, code style,
+  mobile rules, active genre profile, and project direction and state. Trace the
+  relevant roadmap entries to existing scripts, dependencies, prefabs and scenes.
+  Read implementations where behavior or integration depends on them. Propose
+  the player behavior, reuse options, likely failure cases and verification.
+- Small adjustment, rebuild or bug fix: start with the roadmap entry, inspect
+  the affected script or asset and its immediate dependencies. Briefly explain
+  the intended change and one focused check. If the cause requires redesign,
+  discuss the broader scope before proceeding.
+
+For fixes, correct the cause in the component that owns the behavior. Add a
+component only for a distinct responsibility. Both paths use the approval
+step below, including a rebuild that changes project state.
+
+After adding or changing a project script, update its roadmap entry in the
+same task: relative source link, responsibility, key functions and what they
+do, significant fields and what they control, and dependencies or consumers.
+Keep one entry per script; update links after moves and remove obsolete entries.
+Use the Inspector guide for detailed tuning instructions.
 
 Do not impose Unity, a folder layout, an architecture pattern, or a package on a
 repository that already has a different working convention.
 
-## Feature Readiness Gate
+## Discuss the task before implementation
 
-Apply this gate to every nontrivial feature, system, mechanic, content pipeline,
-or broad behavioral change. Quick fixes, clear regressions, and narrow
-one-purpose edits are exempt.
+For each new change request, including small fixes, inspect the relevant project
+files read-only first. Give the human a short proposal in their language:
 
-Analyze the repository before asking questions. Resolve discoverable facts from
-code and docs instead of asking the human.
+- Describe what the player or designer will see and how it will work.
+- Give a relevant alternative or familiar example when one helps the decision.
+- Flag likely failure cases and how to check them. Identify any check that is
+  easier for the human to perform.
 
-Clarify only uncertainty that affects:
-
-- player-facing goal and behavior;
-- states, transitions, inputs, outputs, and failure behavior;
-- data/config ownership and persistence needs;
-- UI, feedback, assets, scene, prefab, or external integration;
-- scope boundaries and workstream ownership;
-- important edge cases;
-- acceptance criteria and verification.
-
-Ask focused questions in small batches until the task can be restated with at
-least 90% confidence. Routine low-level implementation details do not require
-human approval. An explicit instruction such as “choose this yourself” resolves
-that decision and gives the agent authority to select a reasonable option.
-
-Before implementation, provide or internally record:
-
-```text
-Feature Readiness:
-- goal: <player/user outcome>
-- behavior and boundaries: <what changes and what does not>
-- integrations/data: <owned systems and contracts>
-- acceptance: <observable pass conditions>
-- delegated assumptions: <none or list>
-- confidence: <0-100%>
-```
-
-Do not start implementation below 90% confidence. If the remaining uncertainty
-cannot be resolved, identify the smallest safe slice that is ready and stop for
-the missing decision.
+Pause before editing files, scenes, or prefabs or running state-changing actions.
+Incorporate the human's corrections and summarize the revised behavior briefly.
+Feedback alone is not approval. Begin when the human explicitly says to start,
+including when their corrections and approval arrive in the same message.
 
 ## Autonomous Delivery
 
-After the readiness gate passes, continue autonomously through implementation,
-verification, and documentation. Do not wait after every small stage.
+After approval, carry the agreed task through implementation, verification, and
+documentation without requesting approval again for routine steps.
 
 Stop for input only when the next step requires:
 
@@ -117,9 +106,8 @@ large pivot and explain the evidence and tradeoff.
   make it work. Do not add settings, controls, documents, states, or architecture
   for completeness. If an unrequested detail seems necessary with 80% or higher
   confidence, propose it and wait for approval; otherwise omit it.
-- A player-controlled camera config contains only the tuning explicitly requested
-  by the human. Keep implementation constants such as fixed view orientation or
-  safety bounds local unless configurability was requested.
+- Expose the values a designer needs to tune the agreed behavior during playtests,
+  including camera tuning. Follow the Inspector conventions in `code-style.md`.
 - Do not refactor unrelated code or revert user-owned changes.
 - Treat generated files and third-party packages as read-only unless the task
   explicitly targets them.
@@ -195,6 +183,13 @@ The save/load workstream owns the real schema, migrations, and implementation.
 
 ## Plans And Documentation
 
+After a code change, give a colleague joining the project a brief handoff in
+the user's language. Cover the player-visible result, each changed component's
+responsibility, the prefab or scene to open, the Inspector controls to adjust,
+and one concrete verification step with the actual test status. Update the
+project's existing Inspector guide when a control, unit, or dependency changes
+(`global-agent-rules/ProjectDocs/INSPECTOR.md` in Parcel Escape).
+
 For a multi-stage project, keep
 `gamedesign/DEVELOPMENT_PLAN.md` as the canonical staged checklist unless the
 project has another established location. A stage closes only after its
@@ -238,8 +233,7 @@ assets.
 Apply this section only when `Assets/`, `Packages/`, and
 `ProjectSettings/` identify a Unity project.
 
-- Use the official Unity CLI as the primary automation transport. Follow
-  `pipelines/unity-cli.md`.
+- Interact with the Unity Editor only through Unity MCP. Direct screen access, mouse and keyboard automation, and desktop capture are outside this workflow. Use ordinary repository tools for code and file checks.
 - Preserve the existing render pipeline, input stack, UI stack, folder
   convention, and assembly graph.
 - Keep serialized fields private with `[SerializeField]` when Inspector
@@ -267,6 +261,8 @@ scene transitions, and high-value end-to-end gameplay paths.
 Do not create PlayMode tests for trivial getters or every component. Do not
 pretend a screenshot proves interactive behavior. Visual quality, game feel,
 animation timing, and tuning still require a human playtest.
+
+For touch, game feel, or a check the human can perform more easily, give a short manual step and its expected result. Mark it pending until the human reports the outcome. If MCP cannot perform an editor action, hand off that action the same way.
 
 When a required automated or manual check cannot run, mark it
 `degraded`, state the exact reason, and list the remaining manual check.

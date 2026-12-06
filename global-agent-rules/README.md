@@ -1,73 +1,26 @@
-d# Global Agent Rules
+# Робота з Parcel Escape
 
-Canonical cross-project rules for game development under `F:\VIBECODE`.
-The package contains a universal agent contract plus a lean Unity-specific
-workflow. Project rules stay small and point back here instead of copying the
-whole guide.
+## З чого почати
 
-## Contents
+Для нової механіки прочитай правила обох рівнів, задум і стан гри. Відкрий [роадмапу скриптів](ProjectDocs/scripts_instruction.md), знайди наявні компоненти й простеж їхні зв’язки до потрібного префаба або сцени. Для швидкої правки, перебудови чи бага почни з відповідного запису в роадмапі й перевір місце зміни.
 
-- `AGENTS.md` — universal game-development workflow and Unity verification
-  policy.
-- `code-style.md` — fallback C# style for projects without local conventions.
-- `pipelines/unity-cli.md` — official Unity CLI discovery and preflight.
-- `pipelines/unity-testing-asmdefs.md` — test selection and minimal assemblies.
-- `skills/unity-game-agent/` — installable lean Unity skill.
-- `templates/` — project AGENTS, development-plan, and asmdef templates.
-- `scripts/` — local skill installer and package validation.
+В обох випадках коротко опиши поведінку, запропоновані дії та перевірку. Врахуй правки Андрія й починай після його команди. Після роботи онови запис про кожен змінений скрипт і вкажи, що перевірено. З Unity Editor працюй через Unity MCP. Для ручного тесту дай дію й очікуваний результат.
 
-## New Project Bootstrap
+## Де що лежить
 
-Add this repository to the new project as
-`.agents/global-agent-rules`. On this machine the canonical local source can be
-used as a submodule:
+| Документ | Для чого відкривати |
+|---|---|
+| [Робочий процес](AGENTS.md), [код-стайл](code-style.md), [мобільна розробка](mobile.md) | Перший рівень. Обговорення задачі, прості компоненти, префаби, Inspector, структура папок і перевірка на пристрої. |
+| [Профіль ранера](genres/runner.md) | Другий рівень. Рух, читабельність перешкод і перевірка сегментів траси. |
+| [Game Direction](ProjectDocs/GAME_DIRECTION.md), [Art Direction](ProjectDocs/ART_DIRECTION.md) | Задум конкретної гри. Art Direction ще очікує наповнення. |
+| [Стан проєкту](ProjectDocs/STATE.md) | Поточний етап і відкриті рішення. |
+| [Роадмапа скриптів](ProjectDocs/scripts_instruction.md) | Від механіки до файлу, його функцій, полів і зв’язків. |
+| [Довідник Inspector](ProjectDocs/INSPECTOR.md) | Як дизайнеру налаштовувати описані компоненти. |
 
-```powershell
-git submodule add F:\VIBECODE\_meta\global-agent-rules .agents/global-agent-rules
-```
+Контент гри лежить у [Assets/ParcelEscape](../Assets/ParcelEscape/). Art містить графіку, Gameplay групує механіки зі скриптами й префабами, UI містить інтерфейс, Scenes — сцени, Tools/Editor — інструменти редактора.
 
-Then:
+Усі правила й документи гри зібрані в global-agent-rules/. Підпапка ProjectDocs/ містить матеріали поточної гри.
 
-1. Copy `templates/AGENTS.unity.md` to the project root as `AGENTS.md` for a
-   Unity project and fill only the detected project facts and real overrides.
-2. Read the shared files in the order declared by that template.
-3. Inspect the existing project before adding folders, packages, assemblies, or
-   documents.
-4. For a new/empty Unity project, use the asmdef templates only when the project
-   is ready for assembly boundaries. Existing projects keep their current graph.
-5. Create `gamedesign/DEVELOPMENT_PLAN.md` from the template only for work that
-   genuinely needs multiple stages.
+## Перенесення в іншу гру
 
-Reusable prompt:
-
-```text
-Read .agents/global-agent-rules/README.md and prepare this project according to
-the shared rules. Detect the current stack first, preserve existing conventions,
-show the resulting setup and verification, and do not install optional
-dependencies without a concrete need.
-```
-
-## Local Skill
-
-Install the repository-owned skill once per machine from this canonical checkout:
-
-```powershell
-powershell -ExecutionPolicy Bypass -File scripts\install-local-skill.ps1
-```
-
-If another `unity-game-agent` directory already exists, inspect it first and
-rerun with `-Force` only when replacing it is intended. Restart Codex after
-changing installed skills.
-
-## Rule Precedence
-
-Use this order:
-
-1. explicit human instruction;
-2. project-root `AGENTS.md` and documented project decisions;
-3. shared `AGENTS.md`;
-4. the Unity skill and shared code style;
-5. tool defaults.
-
-Project-specific facts belong in the project. Universal repeatable guidance
-belongs here.
+Скопіюй global-agent-rules, вибери профіль жанру й підключи ці правила в точці входу нового агента. У ProjectDocs нової гри заповни власні напрямки, стан і роадмапу. У таблиці вище заміни проєктні посилання на відповідні документи нової гри.

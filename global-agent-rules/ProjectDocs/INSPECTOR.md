@@ -44,4 +44,4 @@
 | Target | None | Перетягни коробку з компонентом Parcel Movement. Це обов’язкове посилання — камера бере з нього позицію та напрямок руху. |
 | Follow Lag | 0.18 | Час згладжування стеження в секундах. При 0 камера одразу повторює переміщення й поворот напрямку. Більше значення дає плавніше стеження з помітнішим відставанням. |
 
-Поле **Script** у верхній частині кожного компонента показує пов’язаний C#-файл. Код компонентів — [ParcelMovement.cs](../../Assets/Scripts/ParcelMovement.cs), [DirectionNode.cs](../../Assets/Scripts/DirectionNode.cs), [ParcelCamera.cs](../../Assets/Scripts/ParcelCamera.cs).
+Поле **Script** у верхній частині кожного компонента показує пов’язаний C#-файл. Код компонентів — [ParcelMovement.cs](../../Assets/ParcelEscape/Gameplay/Player/Scripts/ParcelMovement.cs), [DirectionNode.cs](../../Assets/ParcelEscape/Gameplay/Direction/Scripts/DirectionNode.cs), [ParcelCamera.cs](../../Assets/ParcelEscape/Gameplay/Camera/Scripts/ParcelCamera.cs).
