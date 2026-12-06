@@ -45,6 +45,15 @@ protected methods, private methods.
 
 ## Unity
 
+- Give each gameplay component one responsibility that a colleague can describe
+  in a sentence. Keep tightly coupled physics state together. Use a distinct
+  component when input, presentation, or another behavior can vary independently.
+- Name Inspector controls in the designer's terms and show units. For example,
+  label a rotation count in full turns if that is how the mechanic is tuned.
+  Group related fields with `[Header]`. Use `[Tooltip]` to explain the effect
+  and interactions, especially when zero disables another behavior. Use
+  `[Min]` or `[Range]` for meaningful bounds that preserve useful tuning.
+
 - Use `[SerializeField] private` fields for Inspector references and local
   tunables.
 - Preserve serialized field names. If a rename is required, perform an explicit

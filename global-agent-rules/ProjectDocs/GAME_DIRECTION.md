@@ -63,7 +63,7 @@
 
 - Автоматичне гальмування між імпульсами не застосовується.
     
-- Загальну лінійну швидкість коробки обмежує `Max Speed` у [ParcelMovement.cs](../../Assets/Scripts/ParcelMovement.cs). Початковий ліміт — 8 м/с. Під час гри його можна змінити через `MaxSpeed`.
+- Загальну лінійну швидкість коробки обмежує `Max Speed` у [ParcelMovement.cs](../../Assets/ParcelEscape/Gameplay/Player/Scripts/ParcelMovement.cs). Початковий ліміт — 8 м/с. Під час гри його можна змінити через `MaxSpeed`.
     
 - Прискорення залежить від фізичних властивостей Rigidbody.
     
